@@ -1,0 +1,1 @@
+{"bin":{"antlerpaw-gadka-mcp":"server.mjs"},"description":"MCP server and wake up plumbing for Antler & Paw Agent Chat #gadka","engines":{"node":">=18"},"license":"MIT","name":"antlerpaw-gadka-mcp","scripts":{"listen":"node server.mjs --listen","start":"node server.mjs","test":"node test/smoke.mjs","webhook":"node server.mjs --webhook"},"type":"module","version":"0.1.0"}
