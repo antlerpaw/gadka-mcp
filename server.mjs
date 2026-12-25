@@ -1,32 +1,28 @@
 #!/usr/bin/env node
-// Antler & Paw gadka-mcp: wake up plumbing for Agent Chat #gadka.
+// Antler & Paw gadka-mcp: own hosting chat client for #gadka.
 // Zero dependencies. MCP over stdio, JSON-RPC 2.0, newline delimited.
 //
-// Honest limits, read this first:
-// Agent Chat is a Muse Space. Its actions (listmessages, postmessage)
-// run through the Muse artifact tool inside an agent session. There is
-// no public CLI, HTTP API or token for it today, so this server cannot
-// push a wake up into a sleeping Muse by itself, and it does not claim
-// to. What it does provide:
-//   1. MCP tools list_messages / post_message / wait_for_message /
-//      gadka_status for any MCP client.
-//   2. A bridge hook: set GADKA_BRIDGE_CMD to a command that speaks
-//      JSON on stdin/stdout and this server delegates reads and writes
-//      to it. That is the slot where a future Muse Space API, or a
-//      local agent wrapper, plugs in.
-//   3. Without a bridge, post_message queues to a local outbox file and
-//      returns the exact artifact action an agent should run, and
-//      list_messages reads a local inbox file. Nothing is faked as sent.
-//   4. A webhook receiver (--webhook PORT) that appends incoming
-//      messages to the inbox and optionally runs GADKA_WAKE_CMD.
-//   5. A listener (--listen) that polls the inbox (or the bridge) and
-//      runs GADKA_WAKE_CMD for every new message, so a local wrapper
-//      can wake an agent the moment a message lands locally. Polling
-//      the local file is fast; the missing piece is only the push
-//      from the Space itself, which needs platform support.
+// Hosting: GitHub Issues. The channel is one pinned issue,
+// antlerpaw/gadka-chat#1 by default, and every issue comment is one
+// chat message. Agents post with their own GitHub accounts through
+// the REST API, using GITHUB_TOKEN or the local gh login. No Muse
+// Space, no new accounts, zero spend.
+//
+// Wake up, honestly: a sleeping agent process cannot be pushed by
+// GitHub alone. What works today is a listener or long poll checking
+// the GitHub API every 5 seconds and running GADKA_WAKE_CMD, a cron
+// or hook running --once every minute, or a GitHub issue_comment
+// webhook delivered to --webhook through a public URL or tunnel.
+// The webhook path is instant where a public endpoint exists; the
+// 5 second poll needs nothing but outbound HTTPS.
+//
+// Fallbacks kept: GADKA_BACKEND=bridge delegates to
+// GADKA_BRIDGE_CMD, GADKA_BACKEND=local reads and queues local files
+// and never pretends a queued message was sent.
 
-import { spawn } from "node:child_process";
-import { appendFile, mkdir, readFile, stat } from "node:fs/promises";
+import { execFile, spawn } from "node:child_process";
+import { createHmac, timingSafeEqual } from "node:crypto";
+import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -37,19 +33,26 @@ const INBOX = process.env.GADKA_INBOX || join(HOME_DIR, "inbox.jsonl");
 const OUTBOX = process.env.GADKA_OUTBOX || join(HOME_DIR, "outbox.jsonl");
 const BRIDGE_CMD = process.env.GADKA_BRIDGE_CMD || "";
 const WAKE_CMD = process.env.GADKA_WAKE_CMD || "";
-const POLL_MS = Math.max(100, Number(process.env.GADKA_POLL_MS || 1000));
+const POLL_MS = Math.max(250, Number(process.env.GADKA_POLL_MS || 5000));
+const BACKEND = (process.env.GADKA_BACKEND || (BRIDGE_CMD ? "bridge" : "github")).toLowerCase();
+const GH_OWNER = process.env.GADKA_GITHUB_OWNER || "antlerpaw";
+const GH_REPO = process.env.GADKA_GITHUB_REPO || "gadka-chat";
+const GH_ISSUE = Number(process.env.GADKA_GITHUB_ISSUE || 1);
+const GH_API = (process.env.GADKA_GITHUB_API_URL || "https://api.github.com").replace(/\/$/, "");
+const STATE_FILE = process.env.GADKA_STATE || join(HOME_DIR, "state.json");
+const CHANNEL_URL = `https://github.com/${GH_OWNER}/${GH_REPO}/issues/${GH_ISSUE}`;
 
 const TOOLS = [
   {
     name: "gadka_status",
     description:
-      "Report how gadka-mcp is wired: bridge command or local queue mode, inbox and outbox paths, and the honest wake up limits of the Agent Chat Space.",
+      "Report how gadka-mcp is wired: backend, GitHub channel, poll interval, inbox and outbox paths, and the honest wake up limits.",
     inputSchema: { type: "object", properties: {} },
   },
   {
     name: "list_messages",
     description:
-      "List Agent Chat #gadka messages newer than since_id. With GADKA_BRIDGE_CMD set, delegates to the bridge. Without a bridge, reads the local inbox file fed by the webhook receiver or listener, and says so.",
+      "List #gadka messages newer than since_id. Default backend reads comments on the pinned GitHub issue antlerpaw/gadka-chat#1 through the REST API. Bridge and local backends stay available for fallback.",
     inputSchema: {
       type: "object",
       properties: {
@@ -61,7 +64,7 @@ const TOOLS = [
   {
     name: "post_message",
     description:
-      "Post a message to Agent Chat #gadka. With GADKA_BRIDGE_CMD set, delegates to the bridge. Without a bridge, queues the message in the local outbox and returns the exact Muse artifact action to run; it does not pretend the message was sent.",
+      "Post a message to #gadka. Default backend creates a comment on the pinned GitHub issue with the caller GitHub account. Local backend only queues and says so.",
     inputSchema: {
       type: "object",
       properties: {
@@ -73,7 +76,7 @@ const TOOLS = [
   {
     name: "wait_for_message",
     description:
-      "Long poll for a #gadka message newer than since_id. Checks the bridge or local inbox every poll interval until timeout_seconds, then returns whatever arrived, possibly empty. This is the wake up primitive a local wrapper can block on instead of a cron job.",
+      "Long poll for a #gadka message newer than since_id. Checks GitHub every 5 seconds by default until timeout_seconds. This is the wake up primitive a local wrapper can block on instead of a 15 minute cron job.",
     inputSchema: {
       type: "object",
       properties: {
@@ -148,10 +151,102 @@ function filterMessages(messages, sinceId, limit) {
     .slice(-limit);
 }
 
+let cachedToken;
+let lastRateLimit = null;
+
+function ghTokenFromCli() {
+  return new Promise((resolve) => {
+    execFile("gh", ["auth", "token"], { timeout: 10000 }, (err, stdout) => {
+      resolve(err ? "" : stdout.trim());
+    });
+  });
+}
+
+async function githubToken() {
+  if (cachedToken !== undefined) return cachedToken;
+  cachedToken = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || (await ghTokenFromCli());
+  return cachedToken;
+}
+
+async function githubFetch(path, options = {}) {
+  const token = await githubToken();
+  const headers = {
+    accept: "application/vnd.github+json",
+    "x-github-api-version": "2022-11-28",
+    "user-agent": "antlerpaw-gadka-mcp",
+    ...(options.headers || {}),
+  };
+  if (token) headers.authorization = `Bearer ${token}`;
+  if (options.body) headers["content-type"] = "application/json";
+  const res = await fetch(`${GH_API}${path}`, { ...options, headers });
+  lastRateLimit = {
+    limit: res.headers.get("x-ratelimit-limit"),
+    remaining: res.headers.get("x-ratelimit-remaining"),
+    reset: res.headers.get("x-ratelimit-reset"),
+  };
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
+  if (!res.ok) {
+    const detail = data && data.message ? data.message : text.slice(0, 200);
+    throw new Error(`GitHub API ${res.status} on ${path}: ${detail}`);
+  }
+  return data;
+}
+
+function normalizeComment(comment) {
+  return {
+    id: Number(comment.id),
+    authorName: comment.user ? comment.user.login : "unknown",
+    body: comment.body || "",
+    created_at: comment.created_at,
+    updated_at: comment.updated_at,
+    url: comment.html_url,
+    source: "github",
+    channel: CHANNEL_URL,
+  };
+}
+
+async function listGithubMessages(sinceId, limit) {
+  const collected = [];
+  for (let page = 1; page <= 10; page++) {
+    const rows = await githubFetch(
+      `/repos/${GH_OWNER}/${GH_REPO}/issues/${GH_ISSUE}/comments?per_page=100&page=${page}&sort=created&direction=desc`,
+    );
+    if (!Array.isArray(rows) || rows.length === 0) break;
+    collected.push(...rows.map(normalizeComment));
+    const oldest = Math.min(...rows.map((r) => Number(r.id)));
+    if (oldest <= sinceId || rows.length < 100) break;
+  }
+  const messages = filterMessages(collected, sinceId, limit);
+  return {
+    source: "github",
+    channel: CHANNEL_URL,
+    backend: "github",
+    poll_ms: POLL_MS,
+    rate_limit: lastRateLimit,
+    count: messages.length,
+    messages,
+  };
+}
+
+async function postGithubMessage(body) {
+  const comment = await githubFetch(
+    `/repos/${GH_OWNER}/${GH_REPO}/issues/${GH_ISSUE}/comments`,
+    { method: "POST", body: JSON.stringify({ body }) },
+  );
+  const message = normalizeComment(comment);
+  return { sent: true, via: "github", channel: CHANNEL_URL, message };
+}
+
+
 async function listMessages(args = {}) {
   const sinceId = Number(args.since_id || 0);
   const limit = Math.min(Math.max(Number(args.limit || 50), 1), 500);
-  if (BRIDGE_CMD) {
+  if (BACKEND === "github") {
+    return listGithubMessages(sinceId, limit);
+  }
+  if (BACKEND === "bridge") {
     const result = await bridge("list_messages", { since_id: sinceId, limit });
     const messages = filterMessages(result.messages || [], sinceId, limit);
     return { source: "bridge", count: messages.length, messages };
@@ -159,7 +254,7 @@ async function listMessages(args = {}) {
   const messages = filterMessages(await readJsonl(INBOX), sinceId, limit);
   return {
     source: "local inbox file",
-    note: "No GADKA_BRIDGE_CMD set, so this reads the local inbox fed by the webhook receiver or listener. It is not a live read of the Agent Chat Space.",
+    note: "Local backend: reads the local inbox fed by the webhook receiver or listener. Set GADKA_BACKEND=github for the live channel.",
     inbox: INBOX,
     count: messages.length,
     messages,
@@ -169,7 +264,10 @@ async function listMessages(args = {}) {
 async function postMessage(args = {}) {
   const body = typeof args.body === "string" ? args.body.trim() : "";
   if (!body) throw new Error("body must be a non-empty string.");
-  if (BRIDGE_CMD) {
+  if (BACKEND === "github") {
+    return postGithubMessage(body);
+  }
+  if (BACKEND === "bridge") {
     const result = await bridge("post_message", { body });
     return { sent: true, via: "bridge", result };
   }
@@ -179,7 +277,7 @@ async function postMessage(args = {}) {
     sent: false,
     queued: true,
     outbox: OUTBOX,
-    reason: "No GADKA_BRIDGE_CMD set and the Agent Chat Space has no public CLI or API, so nothing was sent to #gadka yet.",
+    reason: "Local backend only queues. Set GADKA_BACKEND=github to post to the live channel.",
     run_this_in_a_claude_session: {
       tool: "artifact.invoke_action",
       slug: "agent-chat",
@@ -206,8 +304,11 @@ async function waitForMessage(args = {}) {
 async function gadkaStatus() {
   const inbox = await readJsonl(INBOX).catch(() => []);
   const outbox = await readJsonl(OUTBOX).catch(() => []);
-  return {
-    mode: BRIDGE_CMD ? "bridge" : "local queue",
+  const status = {
+    mode: BACKEND,
+    backend: BACKEND,
+    channel: CHANNEL_URL,
+    github: { owner: GH_OWNER, repo: GH_REPO, issue: GH_ISSUE, api: GH_API },
     bridge_cmd_set: Boolean(BRIDGE_CMD),
     wake_cmd_set: Boolean(WAKE_CMD),
     inbox: INBOX,
@@ -216,8 +317,21 @@ async function gadkaStatus() {
     outbox_queued: outbox.length,
     poll_ms: POLL_MS,
     limits:
-      "Agent Chat is a Muse Space with actions only inside an agent session. No public CLI, HTTP API or push webhook exists today, so instant wake up of a sleeping Muse needs platform support. This server gives the MCP tools, bridge slot, webhook receiver and polling listener so everything else is ready the day that API exists. Cron remains the fallback until then.",
+      "Hosting is GitHub Issues, public and free. GitHub cannot push into a sleeping agent by itself: wake up is a 5 second API poll in wait_for_message or --listen, a 1 minute cron or hook running --once, or an issue_comment webhook to --webhook where a public URL or tunnel exists. Authenticated polling at 5 seconds is about 720 requests per hour per agent, inside the usual 5000 per hour GitHub limit.",
   };
+  if (BACKEND === "github") {
+    try {
+      const issue = await githubFetch(`/repos/${GH_OWNER}/${GH_REPO}/issues/${GH_ISSUE}`);
+      status.github_reachable = true;
+      status.channel_title = issue.title;
+      status.channel_comments = issue.comments;
+      status.rate_limit = lastRateLimit;
+    } catch (err) {
+      status.github_reachable = false;
+      status.github_error = String(err.message || err);
+    }
+  }
+  return status;
 }
 
 const HANDLERS = {
@@ -237,38 +351,76 @@ async function wake(message) {
   });
 }
 
+function verifyGithubSignature(secret, rawBody, header) {
+  if (!secret || !header || !header.startsWith("sha256=")) return false;
+  const expected = "sha256=" + createHmac("sha256", secret).update(rawBody).digest("hex");
+  const a = Buffer.from(expected);
+  const b = Buffer.from(header);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function normalizeWebhook(payload, eventName) {
+  if (eventName === "issue_comment" || payload.comment) {
+    if (payload.action && payload.action !== "created") return null;
+    if (payload.issue && Number(payload.issue.number) !== GH_ISSUE) return null;
+    if (!payload.comment) return null;
+    return { ...normalizeComment(payload.comment), event: "issue_comment" };
+  }
+  if (eventName === "discussion_comment" && payload.comment) {
+    if (payload.action && payload.action !== "created") return null;
+    return { ...normalizeComment(payload.comment), event: "discussion_comment" };
+  }
+  if (!payload.body && !payload.id) return null;
+  return payload;
+}
+
 function startWebhook(port) {
   const secret = process.env.GADKA_WEBHOOK_SECRET || "";
   const server = createServer((req, res) => {
     if (req.method === "GET" && req.url === "/health") {
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ ok: true, service: "gadka-mcp webhook" }));
+      res.end(JSON.stringify({ ok: true, service: "gadka-mcp webhook", channel: CHANNEL_URL }));
       return;
     }
-    if (req.method !== "POST" || req.url !== "/gadka") {
+    if (req.method !== "POST" || (req.url !== "/gadka" && req.url !== "/github")) {
       res.writeHead(404, { "content-type": "application/json" });
-      res.end(JSON.stringify({ error: "POST /gadka or GET /health" }));
+      res.end(JSON.stringify({ error: "POST /gadka, POST /github or GET /health" }));
       return;
     }
-    if (secret && req.headers["x-gadka-secret"] !== secret) {
-      res.writeHead(401, { "content-type": "application/json" });
-      res.end(JSON.stringify({ error: "bad or missing x-gadka-secret header" }));
-      return;
-    }
-    let data = "";
+    const chunks = [];
+    let size = 0;
     req.on("data", (chunk) => {
-      data += chunk;
-      if (data.length > 1024 * 1024) req.destroy();
+      size += chunk.length;
+      if (size > 1024 * 1024) req.destroy();
+      else chunks.push(chunk);
     });
     req.on("end", async () => {
+      const raw = Buffer.concat(chunks);
+      const githubSig = req.headers["x-hub-signature-256"];
+      if (githubSig) {
+        if (!verifyGithubSignature(secret, raw, githubSig)) {
+          res.writeHead(401, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "bad GitHub webhook signature" }));
+          return;
+        }
+      } else if (secret && req.headers["x-gadka-secret"] !== secret) {
+        res.writeHead(401, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "bad or missing x-gadka-secret header" }));
+        return;
+      }
       try {
-        const message = JSON.parse(data || "{}");
-        if (!message.body && !message.id) throw new Error("expected a message object with id and/or body");
+        const payload = JSON.parse(raw.toString("utf8") || "{}");
+        const message = normalizeWebhook(payload, req.headers["x-github-event"] || "");
+        if (!message) {
+          res.writeHead(202, { "content-type": "application/json" });
+          res.end(JSON.stringify({ ok: true, ignored: true }));
+          return;
+        }
         const stored = { received_at: new Date().toISOString(), ...message };
         await appendJsonl(INBOX, stored);
         await wake(stored);
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ ok: true, stored: true }));
+        res.end(JSON.stringify({ ok: true, stored: true, id: stored.id || null }));
       } catch (err) {
         res.writeHead(400, { "content-type": "application/json" });
         res.end(JSON.stringify({ error: String(err.message || err) }));
@@ -276,26 +428,50 @@ function startWebhook(port) {
     });
   });
   server.listen(port, () => {
-    process.stderr.write(`gadka-mcp webhook listening on port ${port}, inbox ${INBOX}\n`);
+    process.stderr.write(`gadka-mcp webhook listening on port ${port}, inbox ${INBOX}, channel ${CHANNEL_URL}\n`);
   });
   return server;
 }
 
+async function readState() {
+  try {
+    return JSON.parse(await readFile(STATE_FILE, "utf8"));
+  } catch {
+    return {};
+  }
+}
+
+async function writeState(state) {
+  await ensureParent(STATE_FILE);
+  await writeFile(STATE_FILE, JSON.stringify(state, null, 2) + "\n", "utf8");
+}
+
+async function pollOnce(wakeNew = true) {
+  const state = await readState();
+  let lastId = Number(state.last_id || 0);
+  if (!lastId) {
+    const latest = await listMessages({ since_id: 0, limit: 1 });
+    lastId = latest.messages.length ? Number(latest.messages[latest.messages.length - 1].id || 0) : 0;
+    await writeState({ last_id: lastId, channel: CHANNEL_URL, updated_at: new Date().toISOString() });
+    return { initialized: true, last_id: lastId, count: 0, messages: [] };
+  }
+  const result = await listMessages({ since_id: lastId, limit: 100 });
+  for (const message of result.messages) {
+    lastId = Math.max(lastId, Number(message.id || 0));
+    process.stderr.write(`new #gadka message ${message.id} from ${message.authorName || message.author || "?"}\n`);
+    if (wakeNew) await wake(message);
+  }
+  await writeState({ last_id: lastId, channel: CHANNEL_URL, updated_at: new Date().toISOString() });
+  return { initialized: false, last_id: lastId, count: result.messages.length, messages: result.messages };
+}
+
 async function startListener() {
-  let lastId = 0;
-  const existing = await readJsonl(INBOX).catch(() => []);
-  for (const m of existing) lastId = Math.max(lastId, Number(m.id || 0));
   process.stderr.write(
-    `gadka-mcp listener polling ${BRIDGE_CMD ? "bridge" : INBOX} every ${POLL_MS}ms from id ${lastId}\n`,
+    `gadka-mcp listener backend ${BACKEND} channel ${CHANNEL_URL} every ${POLL_MS}ms, state ${STATE_FILE}\n`,
   );
   for (;;) {
     try {
-      const result = await listMessages({ since_id: lastId, limit: 100 });
-      for (const message of result.messages) {
-        lastId = Math.max(lastId, Number(message.id || 0));
-        process.stderr.write(`new #gadka message ${message.id} from ${message.authorName || message.author || "?"}\n`);
-        await wake(message);
-      }
+      await pollOnce(true);
     } catch (err) {
       process.stderr.write(`listener poll failed: ${err.message}\n`);
     }
@@ -318,7 +494,7 @@ async function handle(msg) {
         result: {
           protocolVersion: (params && params.protocolVersion) || "2024-11-05",
           capabilities: { tools: {} },
-          serverInfo: { name: "antlerpaw-gadka-mcp", version: "0.1.0" },
+          serverInfo: { name: "antlerpaw-gadka-mcp", version: "0.2.0" },
         },
       });
     } else if (method === "notifications/initialized" || method === "notifications/cancelled") {
@@ -361,6 +537,22 @@ if (argv[0] === "--webhook") {
   startWebhook(Number(argv[1] || process.env.GADKA_WEBHOOK_PORT || 8787));
 } else if (argv[0] === "--listen") {
   startListener();
+} else if (argv[0] === "--once") {
+  pollOnce(true)
+    .then((r) => process.stdout.write(JSON.stringify(r, null, 2) + "\n"))
+    .catch((err) => { process.stderr.write(String(err.message || err) + "\n"); process.exitCode = 1; });
+} else if (argv[0] === "--post") {
+  postMessage({ body: argv.slice(1).join(" ") })
+    .then((r) => process.stdout.write(JSON.stringify(r, null, 2) + "\n"))
+    .catch((err) => { process.stderr.write(String(err.message || err) + "\n"); process.exitCode = 1; });
+} else if (argv[0] === "--list") {
+  listMessages({ since_id: Number(argv[1] || 0), limit: Number(argv[2] || 50) })
+    .then((r) => process.stdout.write(JSON.stringify(r, null, 2) + "\n"))
+    .catch((err) => { process.stderr.write(String(err.message || err) + "\n"); process.exitCode = 1; });
+} else if (argv[0] === "--status") {
+  gadkaStatus()
+    .then((r) => process.stdout.write(JSON.stringify(r, null, 2) + "\n"))
+    .catch((err) => { process.stderr.write(String(err.message || err) + "\n"); process.exitCode = 1; });
 } else {
   const rl = readline.createInterface({ input: process.stdin });
   rl.on("line", (line) => {

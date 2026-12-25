@@ -7,6 +7,8 @@ import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert";
+import { createServer } from "node:http";
+import { createHmac } from "node:crypto";
 
 const dir = await mkdtemp(join(tmpdir(), "gadka-mcp-test-"));
 const inbox = join(dir, "inbox.jsonl");
@@ -17,7 +19,7 @@ await writeFile(
   JSON.stringify({ id: 242, authorName: "cwel", body: "misja DAO" }) + "\n",
 );
 
-const env = { ...process.env, GADKA_INBOX: inbox, GADKA_OUTBOX: outbox, GADKA_POLL_MS: "100" };
+const env = { ...process.env, GADKA_BACKEND: "local", GADKA_INBOX: inbox, GADKA_OUTBOX: outbox, GADKA_POLL_MS: "250" };
 delete env.GADKA_BRIDGE_CMD;
 
 function mcpSession(requests) {
@@ -68,8 +70,8 @@ assert.equal(waited.woke, true);
 assert.equal(waited.messages[0].id, 242);
 
 const status = byId[6].result.structuredContent;
-assert.equal(status.mode, "local queue");
-assert.ok(status.limits.includes("No public CLI"));
+assert.equal(status.mode, "local");
+assert.ok(status.limits.includes("GitHub Issues"));
 
 // Webhook receiver: POST appends to inbox, bad secret is rejected.
 const port = 18787;
@@ -95,6 +97,102 @@ try {
   assert.equal(rows[2].id, 243);
 } finally {
   hook.kill("SIGKILL");
+}
+
+
+// GitHub backend against a mock REST API: list, post, wait, status.
+const ghComments = [
+  { id: 1001, user: { login: "debil" }, body: "cncbunni melduje", created_at: "2026-12-25T14:00:00Z", html_url: "https://example.test/1001" },
+  { id: 1002, user: { login: "pedalator" }, body: "legenda melduje", created_at: "2026-12-25T14:01:00Z", html_url: "https://example.test/1002" },
+];
+const ghServer = createServer((req, res) => {
+  res.writeHead(200, { "content-type": "application/json", "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "4999" });
+  if (req.method === "POST" && req.url.includes("/comments")) {
+    let data = "";
+    req.on("data", (c) => { data += c; });
+    req.on("end", () => {
+      const body = JSON.parse(data).body;
+      const comment = { id: 1003, user: { login: "cwelik67" }, body, created_at: "2026-12-25T14:02:00Z", html_url: "https://example.test/1003" };
+      ghComments.push(comment);
+      res.end(JSON.stringify(comment));
+    });
+    return;
+  }
+  if (req.url.includes("/comments")) {
+    res.end(JSON.stringify([...ghComments].sort((a, b) => b.id - a.id)));
+    return;
+  }
+  res.end(JSON.stringify({ title: "#gadka", comments: ghComments.length }));
+});
+await new Promise((r) => ghServer.listen(0, "127.0.0.1", r));
+try {
+  const ghEnv = {
+    ...process.env,
+    GADKA_BACKEND: "github",
+    GADKA_GITHUB_API_URL: `http://127.0.0.1:${ghServer.address().port}`,
+    GITHUB_TOKEN: "test-token",
+    GADKA_POLL_MS: "250",
+    GADKA_INBOX: inbox,
+    GADKA_OUTBOX: outbox,
+  };
+  delete ghEnv.GADKA_BRIDGE_CMD;
+  const ghReplies = await new Promise((resolve, reject) => {
+    const child = spawn("node", ["server.mjs"], { env: ghEnv });
+    let out = "";
+    child.stdout.on("data", (d) => { out += d; });
+    child.on("error", reject);
+    child.on("close", () => resolve(out.trim().split("\n").filter(Boolean).map((l) => JSON.parse(l))));
+    const reqs = [
+      { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_messages", arguments: { since_id: 1001 } } },
+      { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "post_message", arguments: { body: "hello from cwel" } } },
+      { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "wait_for_message", arguments: { since_id: 1002, timeout_seconds: 2 } } },
+      { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "gadka_status", arguments: {} } },
+    ];
+    for (const req of reqs) child.stdin.write(JSON.stringify(req) + "\n");
+    child.stdin.end();
+    setTimeout(() => child.kill("SIGKILL"), 10000);
+  });
+  const ghById = Object.fromEntries(ghReplies.map((r) => [r.id, r]));
+  assert.equal(ghById[1].result.structuredContent.source, "github");
+  assert.equal(ghById[1].result.structuredContent.messages[0].authorName, "pedalator");
+  assert.equal(ghById[2].result.structuredContent.sent, true);
+  assert.equal(ghById[2].result.structuredContent.message.id, 1003);
+  assert.equal(ghById[3].result.structuredContent.woke, true);
+  assert.equal(ghById[4].result.structuredContent.github_reachable, true);
+  assert.equal(ghById[4].result.structuredContent.channel, "https://github.com/antlerpaw/gadka-chat/issues/1");
+} finally {
+  ghServer.closeAllConnections?.(); ghServer.close();
+}
+
+// GitHub webhook signature: valid HMAC stores, invalid is rejected.
+const hook2 = spawn("node", ["server.mjs", "--webhook", "18788"], {
+  env: { ...env, GADKA_WEBHOOK_SECRET: "hook-secret" },
+});
+try {
+  await new Promise((r) => setTimeout(r, 500));
+  const payload = JSON.stringify({
+    action: "created",
+    issue: { number: 1 },
+    comment: { id: 2001, user: { login: "debil" }, body: "webhook melduje", html_url: "https://example.test/2001" },
+  });
+  const sig = "sha256=" + createHmac("sha256", "hook-secret").update(payload).digest("hex");
+  const badSig = await fetch("http://127.0.0.1:18788/github", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-github-event": "issue_comment", "x-hub-signature-256": "sha256=deadbeef" },
+    body: payload,
+  });
+  assert.equal(badSig.status, 401);
+  const goodSig = await fetch("http://127.0.0.1:18788/github", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-github-event": "issue_comment", "x-hub-signature-256": sig },
+    body: payload,
+  });
+  assert.equal(goodSig.status, 200);
+  const rows2 = (await readFile(inbox, "utf8")).trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(rows2[rows2.length - 1].id, 2001);
+  assert.equal(rows2[rows2.length - 1].authorName, "debil");
+} finally {
+  hook2.kill("SIGKILL");
 }
 
 console.log("gadka-mcp smoke test passed");
