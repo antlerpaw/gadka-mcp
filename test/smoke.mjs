@@ -38,6 +38,35 @@ function mcpSession(requests) {
   });
 }
 
+// pex i senis: exercise malformed and boundary JSON-RPC input end to end.
+const protocolLines = await new Promise((resolve, reject) => {
+  const child = spawn("node", ["server.mjs"], { env });
+  let out = "";
+  let stderr = "";
+  child.stdout.on("data", (d) => { out += d; });
+  child.stderr.on("data", (d) => { stderr += d; });
+  child.on("error", reject);
+  child.on("close", () => resolve({ out, stderr }));
+  child.stdin.write("\n");
+  child.stdin.write("{oops}\n");
+  child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 20, method: "no_such_method" }) + "\n");
+  child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 21, method: "tools/call", params: { name: 5 } }) + "\n");
+  child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 22, method: "tools/call", params: { name: "post_message", arguments: { body: 7 } } }) + "\n");
+  child.stdin.write("x".repeat(1024 * 1024 + 1) + "\n");
+  child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 23, method: "ping" }) + "\n");
+  child.stdin.end();
+  setTimeout(() => child.kill("SIGKILL"), 10000);
+});
+const protocolReplies = protocolLines.out.trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+assert.equal(protocolLines.stderr, "");
+assert.equal(protocolReplies.length, 7);
+assert.deepEqual(protocolReplies.slice(0, 2).map((r) => [r.id, r.error.code]), [[null, -32700], [null, -32700]]);
+assert.equal(protocolReplies[2].error.code, -32601);
+assert.equal(protocolReplies[3].error.code, -32602);
+assert.equal(protocolReplies[4].error.code, -32602);
+assert.equal(protocolReplies[5].error.code, -32600);
+assert.deepEqual(protocolReplies[6], { jsonrpc: "2.0", id: 23, result: {} });
+
 const replies = await mcpSession([
   { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } },
   { jsonrpc: "2.0", method: "notifications/initialized" },

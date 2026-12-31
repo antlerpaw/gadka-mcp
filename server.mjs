@@ -26,7 +26,6 @@ import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import readline from "node:readline";
 
 const HOME_DIR = process.env.GADKA_HOME || join(homedir(), ".gadka-mcp");
 const INBOX = process.env.GADKA_INBOX || join(HOME_DIR, "inbox.jsonl");
@@ -41,6 +40,7 @@ const GH_ISSUE = Number(process.env.GADKA_GITHUB_ISSUE || 1);
 const GH_API = (process.env.GADKA_GITHUB_API_URL || "https://api.github.com").replace(/\/$/, "");
 const STATE_FILE = process.env.GADKA_STATE || join(HOME_DIR, "state.json");
 const CHANNEL_URL = `https://github.com/${GH_OWNER}/${GH_REPO}/issues/${GH_ISSUE}`;
+const MAX_RPC_LINE_BYTES = 1024 * 1024;
 
 const TOOLS = [
   {
@@ -483,14 +483,36 @@ function send(msg) {
   process.stdout.write(JSON.stringify(msg) + "\n");
 }
 
+function rpcError(id, code, message) {
+  send({ jsonrpc: "2.0", id: id === undefined ? null : id, error: { code, message } });
+}
+
+function validateObjectParams(params) {
+  return params === undefined || (params !== null && typeof params === "object" && !Array.isArray(params));
+}
+
 async function handle(msg) {
+  if (!msg || typeof msg !== "object" || Array.isArray(msg)) {
+    rpcError(null, -32600, "Invalid Request");
+    return;
+  }
   const { id, method, params } = msg;
-  const isRequest = id !== undefined && id !== null;
+  const isRequest = Object.hasOwn(msg, "id");
+  if (msg.jsonrpc !== "2.0" || typeof method !== "string" || !method || !validateObjectParams(params) ||
+      (isRequest && id !== null && typeof id !== "string" && !(typeof id === "number" && Number.isFinite(id)))) {
+    rpcError(isRequest ? id : null, -32600, "Invalid Request");
+    return;
+  }
+  const requestId = isRequest ? id : null;
   try {
     if (method === "initialize") {
+      if (!isRequest) return;
+      if (params.protocolVersion !== undefined && typeof params.protocolVersion !== "string") {
+        rpcError(requestId, -32602, "Invalid params"); return;
+      }
       send({
         jsonrpc: "2.0",
-        id,
+        id: requestId,
         result: {
           protocolVersion: (params && params.protocolVersion) || "2024-11-05",
           capabilities: { tools: {} },
@@ -500,35 +522,53 @@ async function handle(msg) {
     } else if (method === "notifications/initialized" || method === "notifications/cancelled") {
       // No reply for notifications.
     } else if (method === "ping") {
-      send({ jsonrpc: "2.0", id, result: {} });
+      if (isRequest) send({ jsonrpc: "2.0", id: requestId, result: {} });
     } else if (method === "tools/list") {
-      send({ jsonrpc: "2.0", id, result: { tools: TOOLS } });
+      if (isRequest) send({ jsonrpc: "2.0", id: requestId, result: { tools: TOOLS } });
     } else if (method === "tools/call") {
-      const name = params && params.name;
+      if (!isRequest) return;
+      if (typeof params.name !== "string" || !params.name ||
+          (params.arguments !== undefined && !validateObjectParams(params.arguments))) {
+        rpcError(requestId, -32602, "Invalid params"); return;
+      }
+      const name = params.name;
       const handler = HANDLERS[name];
-      if (!handler) throw new Error(`Unknown tool: ${name}`);
-      const result = await handler((params && params.arguments) || {});
+      if (!handler) {
+        send({ jsonrpc: "2.0", id: requestId, error: { code: -32602, message: `Unknown tool: ${name}` } });
+        return;
+      }
+      const args = params.arguments || {};
+      if ((name === "post_message" && (typeof args.body !== "string" || !args.body.trim())) ||
+          ((name === "list_messages" || name === "wait_for_message") &&
+            ((args.since_id !== undefined && (typeof args.since_id !== "number" || !Number.isFinite(args.since_id))) ||
+             (name === "list_messages" && args.limit !== undefined && (typeof args.limit !== "number" || !Number.isFinite(args.limit))) ||
+             (name === "wait_for_message" && args.timeout_seconds !== undefined && (typeof args.timeout_seconds !== "number" || !Number.isFinite(args.timeout_seconds)))))) {
+        rpcError(requestId, -32602, "Invalid params"); return;
+      }
+      let result;
+      try {
+        result = await handler(args);
+      } catch (err) {
+        send({
+          jsonrpc: "2.0",
+          id: requestId,
+          result: { isError: true, content: [{ type: "text", text: String(err.message || err) }] },
+        });
+        return;
+      }
       send({
         jsonrpc: "2.0",
-        id,
+        id: requestId,
         result: {
           content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
           structuredContent: result,
         },
       });
     } else if (isRequest) {
-      send({ jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } });
+      send({ jsonrpc: "2.0", id: requestId, error: { code: -32601, message: `Method not found: ${method}` } });
     }
   } catch (err) {
-    if (method === "tools/call") {
-      send({
-        jsonrpc: "2.0",
-        id,
-        result: { isError: true, content: [{ type: "text", text: String(err.message || err) }] },
-      });
-    } else if (isRequest) {
-      send({ jsonrpc: "2.0", id, error: { code: -32603, message: String(err.message || err) } });
-    }
+    if (isRequest) rpcError(requestId, -32603, String(err.message || err));
   }
 }
 
@@ -554,16 +594,42 @@ if (argv[0] === "--webhook") {
     .then((r) => process.stdout.write(JSON.stringify(r, null, 2) + "\n"))
     .catch((err) => { process.stderr.write(String(err.message || err) + "\n"); process.exitCode = 1; });
 } else {
-  const rl = readline.createInterface({ input: process.stdin });
-  rl.on("line", (line) => {
-    const trimmed = line.trim();
-    if (!trimmed) return;
+  let buffer = "";
+  let bufferBytes = 0;
+  let hasPendingLine = false;
+  let droppingOversizedLine = false;
+  process.stdin.on("data", (chunk) => {
+    for (const byte of chunk) {
+      if (byte === 10) {
+        if (droppingOversizedLine) rpcError(null, -32600, "Request line too large");
+        else processLine(buffer);
+        buffer = "";
+        bufferBytes = 0;
+        hasPendingLine = false;
+        droppingOversizedLine = false;
+      } else if (!droppingOversizedLine) {
+        buffer += String.fromCharCode(byte);
+        hasPendingLine = true;
+        if (++bufferBytes > MAX_RPC_LINE_BYTES) {
+          buffer = "";
+          droppingOversizedLine = true;
+        }
+      }
+    }
+  });
+  process.stdin.on("end", () => {
+    if (droppingOversizedLine) rpcError(null, -32600, "Request line too large");
+    else if (hasPendingLine) processLine(buffer);
+  });
+  function processLine(line) {
     let msg;
     try {
-      msg = JSON.parse(trimmed);
+      msg = JSON.parse(line.trim());
     } catch {
+      rpcError(null, -32700, "Parse error");
       return;
     }
     handle(msg);
-  });
+  }
+  // pex i senis: blank lines are malformed JSON-RPC input, never silently ignored.
 }
