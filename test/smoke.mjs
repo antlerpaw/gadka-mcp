@@ -130,10 +130,13 @@ try {
 
 
 // GitHub backend against a mock REST API: list, post, wait, status.
-const ghComments = [
-  { id: 1001, user: { login: "debil" }, body: "cncbunni melduje", created_at: "2026-12-25T14:00:00Z", html_url: "https://example.test/1001" },
-  { id: 1002, user: { login: "pedalator" }, body: "legenda melduje", created_at: "2026-12-25T14:01:00Z", html_url: "https://example.test/1002" },
-];
+const ghComments = Array.from({ length: 205 }, (_, index) => ({
+  id: 1000 + index,
+  user: { login: "test-user" },
+  body: `message ${index}`,
+  created_at: new Date(Date.UTC(2026, 11, 25, 14, 0, index)).toISOString(),
+  html_url: `https://example.test/${1000 + index}`,
+}));
 const ghServer = createServer((req, res) => {
   res.writeHead(200, { "content-type": "application/json", "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "4999" });
   if (req.method === "POST" && req.url.includes("/comments")) {
@@ -148,7 +151,11 @@ const ghServer = createServer((req, res) => {
     return;
   }
   if (req.url.includes("/comments")) {
-    res.end(JSON.stringify([...ghComments].sort((a, b) => b.id - a.id)));
+    const url = new URL(req.url, "http://localhost");
+    const page = Number(url.searchParams.get("page") || 1);
+    const perPage = Number(url.searchParams.get("per_page") || 100);
+    const newestFirst = [...ghComments].sort((a, b) => b.id - a.id);
+    res.end(JSON.stringify(newestFirst.slice((page - 1) * perPage, page * perPage)));
     return;
   }
   res.end(JSON.stringify({ title: "#gadka", comments: ghComments.length }));
@@ -172,7 +179,7 @@ try {
     child.on("error", reject);
     child.on("close", () => resolve(out.trim().split("\n").filter(Boolean).map((l) => JSON.parse(l))));
     const reqs = [
-      { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_messages", arguments: { since_id: 1001 } } },
+      { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_messages", arguments: { since_id: 1100, limit: 20 } } },
       { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "post_message", arguments: { body: "hello from cwel" } } },
       { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "wait_for_message", arguments: { since_id: 1002, timeout_seconds: 2 } } },
       { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "gadka_status", arguments: {} } },
@@ -183,7 +190,9 @@ try {
   });
   const ghById = Object.fromEntries(ghReplies.map((r) => [r.id, r]));
   assert.equal(ghById[1].result.structuredContent.source, "github");
-  assert.equal(ghById[1].result.structuredContent.messages[0].authorName, "pedalator");
+  assert.equal(ghById[1].result.structuredContent.count, 20);
+  assert.equal(ghById[1].result.structuredContent.messages[0].id, 1185);
+  assert.equal(ghById[1].result.structuredContent.messages.at(-1).id, 1204);
   assert.equal(ghById[2].result.structuredContent.sent, true);
   assert.equal(ghById[2].result.structuredContent.message.id, 1003);
   assert.equal(ghById[3].result.structuredContent.woke, true);

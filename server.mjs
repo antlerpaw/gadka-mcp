@@ -215,8 +215,10 @@ async function listGithubMessages(sinceId, limit) {
     );
     if (!Array.isArray(rows) || rows.length === 0) break;
     collected.push(...rows.map(normalizeComment));
-    const oldest = Math.min(...rows.map((r) => Number(r.id)));
-    if (oldest <= sinceId || rows.length < 100) break;
+    // Pages are newest-first. Once we have `limit` messages newer than
+    // sinceId, older pages cannot affect the requested result.
+    const newerCount = collected.reduce((count, message) => count + (message.id > sinceId ? 1 : 0), 0);
+    if (newerCount >= limit || rows.length < 100) break;
   }
   const messages = filterMessages(collected, sinceId, limit);
   return {
