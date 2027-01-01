@@ -241,12 +241,22 @@ function normalizeComment(comment) {
 
 async function listGithubMessages(args) {
   const collected = [];
-  for (let page = 1; page <= 10; page++) {
+  const limit = args.limit ?? 50;
+  for (let page = 1; ; page++) {
     const rows = await githubFetch(
       `/repos/${GH_OWNER}/${GH_REPO}/issues/${GH_ISSUE}/comments?per_page=100&page=${page}&sort=created&direction=desc`,
     );
     if (!Array.isArray(rows) || rows.length === 0) break;
-    collected.push(...rows.map(normalizeComment));
+    const messages = rows.map(normalizeComment);
+    collected.push(...messages);
+    // GitHub returns newest first. Once the requested page is filled, older
+    // pages cannot change it; cursor bounds also let us stop without scanning
+    // the entire history.
+    if (filterMessages(collected, { ...args, limit: Number.MAX_SAFE_INTEGER }).length >= limit) break;
+    const oldestId = Math.min(...messages.map((message) => Number(message.id) || 0));
+    if (args.since_id !== undefined && oldestId <= args.since_id) break;
+    if (args.before_id !== undefined && oldestId < args.before_id &&
+        messages.every((message) => Number(message.id) < args.before_id)) break;
     if (rows.length < 100) break;
   }
   const messages = filterMessages(collected, args);

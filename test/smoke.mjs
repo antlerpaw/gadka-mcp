@@ -169,7 +169,7 @@ try {
 
 
 // GitHub backend against a mock REST API: list, post, wait, status.
-const ghComments = Array.from({ length: 205 }, (_, index) => ({
+const ghComments = Array.from({ length: 1205 }, (_, index) => ({
   id: 1000 + index,
   user: { login: "test-user" },
   body: `message ${index}`,
@@ -183,7 +183,7 @@ const ghServer = createServer((req, res) => {
     req.on("data", (c) => { data += c; });
     req.on("end", () => {
       const body = JSON.parse(data).body;
-      const comment = { id: 1003, user: { login: "cwelik67" }, body, created_at: "2026-12-25T14:02:00Z", html_url: "https://example.test/1003" };
+      const comment = { id: 3000, user: { login: "cwelik67" }, body, created_at: "2026-12-25T14:02:00Z", html_url: "https://example.test/3000" };
       ghComments.push(comment);
       res.end(JSON.stringify(comment));
     });
@@ -223,6 +223,7 @@ try {
       { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "post_message", arguments: { body: "hello from cwel" } } },
       { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "wait_for_message", arguments: { since_id: 1002, timeout_seconds: 2 } } },
       { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "gadka_status", arguments: {} } },
+      { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "list_messages", arguments: { before_id: 1005, limit: 3 } } },
     ];
     for (const req of reqs) child.stdin.write(JSON.stringify(req) + "\n");
     child.stdin.end();
@@ -231,15 +232,16 @@ try {
   const ghById = Object.fromEntries(ghReplies.map((r) => [r.id, r]));
   assert.equal(ghById[1].result.structuredContent.source, "github");
   assert.equal(ghById[1].result.structuredContent.count, 20);
-  assert.equal(ghById[1].result.structuredContent.messages[0].id, 1185);
-  assert.equal(ghById[1].result.structuredContent.messages.at(-1).id, 1204);
+  assert.equal(ghById[1].result.structuredContent.messages[0].id, 2185);
+  assert.equal(ghById[1].result.structuredContent.messages.at(-1).id, 2204);
   assert.equal(ghById[2].result.structuredContent.count, 4);
   assert.deepEqual(ghById[2].result.structuredContent.messages.map((m) => m.id), [1186, 1187, 1188, 1189]);
   assert.equal(ghById[3].result.structuredContent.sent, true);
-  assert.equal(ghById[3].result.structuredContent.message.id, 1003);
+  assert.equal(ghById[3].result.structuredContent.message.id, 3000);
   assert.equal(ghById[4].result.structuredContent.woke, true);
   assert.equal(ghById[5].result.structuredContent.github_reachable, true);
   assert.equal(ghById[5].result.structuredContent.channel, "https://github.com/antlerpaw/gadka-chat/issues/1");
+  assert.deepEqual(ghById[6].result.structuredContent.messages.map((message) => message.id), [1002, 1003, 1004]);
 } finally {
   ghServer.closeAllConnections?.(); ghServer.close();
 }
