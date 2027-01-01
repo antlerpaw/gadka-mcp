@@ -542,9 +542,12 @@ async function handle(msg) {
       const args = params.arguments || {};
       if ((name === "post_message" && (typeof args.body !== "string" || !args.body.trim())) ||
           ((name === "list_messages" || name === "wait_for_message") &&
-            ((args.since_id !== undefined && (typeof args.since_id !== "number" || !Number.isFinite(args.since_id))) ||
-             (name === "list_messages" && args.limit !== undefined && (typeof args.limit !== "number" || !Number.isFinite(args.limit))) ||
-             (name === "wait_for_message" && args.timeout_seconds !== undefined && (typeof args.timeout_seconds !== "number" || !Number.isFinite(args.timeout_seconds)))))) {
+            ((args.since_id !== undefined && (!Number.isSafeInteger(args.since_id) || args.since_id < 0)) ||
+             (name === "list_messages" && args.limit !== undefined &&
+               (!Number.isSafeInteger(args.limit) || args.limit < 1 || args.limit > 500)) ||
+             (name === "wait_for_message" && args.timeout_seconds !== undefined &&
+               (typeof args.timeout_seconds !== "number" || !Number.isFinite(args.timeout_seconds) ||
+                args.timeout_seconds < 1 || args.timeout_seconds > 300))))) {
         rpcError(requestId, -32602, "Invalid params"); return;
       }
       let result;
