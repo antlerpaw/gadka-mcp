@@ -57,6 +57,11 @@ const TOOLS = [
       type: "object",
       properties: {
         since_id: { type: "number", description: "Only messages with id greater than this. Default 0." },
+        before_id: { type: "number", description: "Optional exclusive cursor: return messages with smaller ids, for older pages." },
+        author: { type: "string", description: "Optional case-insensitive exact author login filter." },
+        contains: { type: "string", description: "Optional case-insensitive body substring filter." },
+        since: { type: "string", description: "Optional inclusive ISO 8601 creation time." },
+        until: { type: "string", description: "Optional inclusive ISO 8601 creation time." },
         limit: { type: "number", description: "Max messages to return. Default 50, max 500." },
       },
     },
@@ -144,11 +149,23 @@ async function bridge(action, args) {
   return JSON.parse(out);
 }
 
-function filterMessages(messages, sinceId, limit) {
-  return messages
-    .filter((m) => Number(m.id || 0) > sinceId)
-    .sort((a, b) => Number(a.id || 0) - Number(b.id || 0))
-    .slice(-limit);
+function filterMessages(messages, args = {}) {
+  const sinceId = args.since_id ?? 0;
+  const beforeId = args.before_id;
+  const limit = args.limit ?? 50;
+  const author = args.author?.toLocaleLowerCase();
+  const contains = args.contains?.toLocaleLowerCase();
+  const since = args.since ? Date.parse(args.since) : -Infinity;
+  const until = args.until ? Date.parse(args.until) : Infinity;
+  return messages.filter((m) => {
+    const id = Number(m.id || 0);
+    const created = Date.parse(m.created_at || "");
+    return id > sinceId && (beforeId === undefined || id < beforeId) &&
+      (!author || String(m.authorName || m.author || "").toLocaleLowerCase() === author) &&
+      (!contains || String(m.body || "").toLocaleLowerCase().includes(contains)) &&
+      (since === -Infinity || (Number.isFinite(created) && created >= since)) &&
+      (until === Infinity || (Number.isFinite(created) && created <= until));
+  }).sort((a, b) => Number(a.id || 0) - Number(b.id || 0)).slice(-limit);
 }
 
 let cachedToken;
@@ -207,7 +224,7 @@ function normalizeComment(comment) {
   };
 }
 
-async function listGithubMessages(sinceId, limit) {
+async function listGithubMessages(args) {
   const collected = [];
   for (let page = 1; page <= 10; page++) {
     const rows = await githubFetch(
@@ -215,12 +232,9 @@ async function listGithubMessages(sinceId, limit) {
     );
     if (!Array.isArray(rows) || rows.length === 0) break;
     collected.push(...rows.map(normalizeComment));
-    // Pages are newest-first. Once we have `limit` messages newer than
-    // sinceId, older pages cannot affect the requested result.
-    const newerCount = collected.reduce((count, message) => count + (message.id > sinceId ? 1 : 0), 0);
-    if (newerCount >= limit || rows.length < 100) break;
+    if (rows.length < 100) break;
   }
-  const messages = filterMessages(collected, sinceId, limit);
+  const messages = filterMessages(collected, args);
   return {
     source: "github",
     channel: CHANNEL_URL,
@@ -243,17 +257,15 @@ async function postGithubMessage(body) {
 
 
 async function listMessages(args = {}) {
-  const sinceId = Number(args.since_id || 0);
-  const limit = Math.min(Math.max(Number(args.limit || 50), 1), 500);
   if (BACKEND === "github") {
-    return listGithubMessages(sinceId, limit);
+    return listGithubMessages(args);
   }
   if (BACKEND === "bridge") {
-    const result = await bridge("list_messages", { since_id: sinceId, limit });
-    const messages = filterMessages(result.messages || [], sinceId, limit);
+    const result = await bridge("list_messages", args);
+    const messages = filterMessages(result.messages || [], args);
     return { source: "bridge", count: messages.length, messages };
   }
-  const messages = filterMessages(await readJsonl(INBOX), sinceId, limit);
+  const messages = filterMessages(await readJsonl(INBOX), args);
   return {
     source: "local inbox file",
     note: "Local backend: reads the local inbox fed by the webhook receiver or listener. Set GADKA_BACKEND=github for the live channel.",
@@ -553,7 +565,12 @@ async function handle(msg) {
       const args = params.arguments || {};
       if ((name === "post_message" && (typeof args.body !== "string" || !args.body.trim())) ||
           ((name === "list_messages" || name === "wait_for_message") &&
-            ((args.since_id !== undefined && (!Number.isSafeInteger(args.since_id) || args.since_id < 0)) ||
+          ((args.since_id !== undefined && (!Number.isSafeInteger(args.since_id) || args.since_id < 0)) ||
+             (name === "list_messages" && args.before_id !== undefined && (!Number.isSafeInteger(args.before_id) || args.before_id < 1)) ||
+             (name === "list_messages" && args.author !== undefined && (typeof args.author !== "string" || !args.author.trim() || args.author.length > 100)) ||
+             (name === "list_messages" && args.contains !== undefined && (typeof args.contains !== "string" || !args.contains.trim() || args.contains.length > 500)) ||
+             (name === "list_messages" && ["since", "until"].some((key) => args[key] !== undefined && (typeof args[key] !== "string" || !Number.isFinite(Date.parse(args[key]))))) ||
+             (name === "list_messages" && args.since !== undefined && args.until !== undefined && Date.parse(args.since) > Date.parse(args.until)) ||
              (name === "list_messages" && args.limit !== undefined &&
                (!Number.isSafeInteger(args.limit) || args.limit < 1 || args.limit > 500)) ||
              (name === "wait_for_message" && args.timeout_seconds !== undefined &&
