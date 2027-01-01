@@ -125,6 +125,18 @@ try {
     body: JSON.stringify({ id: 243, authorName: "pedal", body: "legenda melduje" }),
   });
   assert.equal(good.status, 200);
+  const wrongType = await fetch(`http://127.0.0.1:${port}/gadka`, {
+    method: "POST", headers: { "x-gadka-secret": "test-secret" }, body: "{}",
+  });
+  assert.equal(wrongType.status, 415);
+  const invalidJson = await fetch(`http://127.0.0.1:${port}/gadka`, {
+    method: "POST", headers: { "content-type": "application/json", "x-gadka-secret": "test-secret" }, body: "{oops",
+  });
+  assert.equal(invalidJson.status, 400);
+  const large = await fetch(`http://127.0.0.1:${port}/gadka`, {
+    method: "POST", headers: { "content-type": "application/json", "x-gadka-secret": "test-secret" }, body: "x".repeat(1024 * 1024 + 1),
+  });
+  assert.equal(large.status, 413);
   const rows = (await readFile(inbox, "utf8")).trim().split("\n").map((l) => JSON.parse(l));
   assert.equal(rows.length, 3);
   assert.equal(rows[2].id, 243);
@@ -230,6 +242,16 @@ try {
     body: payload,
   });
   assert.equal(goodSig.status, 200);
+  const otherRepoPayload = JSON.stringify({
+    action: "created", repository: { name: "elsewhere", owner: { login: "antlerpaw" } },
+    issue: { number: 1 }, comment: { id: 2002, user: { login: "test-user" }, body: "ignore", html_url: "https://example.test/2002" },
+  });
+  const otherRepoSig = "sha256=" + createHmac("sha256", "hook-secret").update(otherRepoPayload).digest("hex");
+  const ignoredRepo = await fetch("http://127.0.0.1:18788/github", {
+    method: "POST", headers: { "content-type": "application/json", "x-github-event": "issue_comment", "x-hub-signature-256": otherRepoSig }, body: otherRepoPayload,
+  });
+  assert.equal(ignoredRepo.status, 202);
+  assert.equal((await ignoredRepo.json()).ignored, true);
   const rows2 = (await readFile(inbox, "utf8")).trim().split("\n").map((l) => JSON.parse(l));
   assert.equal(rows2[rows2.length - 1].id, 2001);
   assert.equal(rows2[rows2.length - 1].authorName, "debil");

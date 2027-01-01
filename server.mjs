@@ -364,6 +364,11 @@ function verifyGithubSignature(secret, rawBody, header) {
 function normalizeWebhook(payload, eventName) {
   if (eventName === "issue_comment" || payload.comment) {
     if (payload.action && payload.action !== "created") return null;
+    if (payload.repository) {
+      const repo = payload.repository;
+      if (String(repo.name || "").toLowerCase() !== GH_REPO.toLowerCase() ||
+          String(repo.owner?.login || "").toLowerCase() !== GH_OWNER.toLowerCase()) return null;
+    }
     if (payload.issue && Number(payload.issue.number) !== GH_ISSUE) return null;
     if (!payload.comment) return null;
     return { ...normalizeComment(payload.comment), event: "issue_comment" };
@@ -379,6 +384,10 @@ function normalizeWebhook(payload, eventName) {
 function startWebhook(port) {
   const secret = process.env.GADKA_WEBHOOK_SECRET || "";
   const server = createServer((req, res) => {
+    const reply = (status, body) => {
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(JSON.stringify(body));
+    };
     if (req.method === "GET" && req.url === "/health") {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ ok: true, service: "gadka-mcp webhook", channel: CHANNEL_URL }));
@@ -391,41 +400,43 @@ function startWebhook(port) {
     }
     const chunks = [];
     let size = 0;
+    let tooLarge = false;
     req.on("data", (chunk) => {
       size += chunk.length;
-      if (size > 1024 * 1024) req.destroy();
-      else chunks.push(chunk);
+      if (size > 1024 * 1024) {
+        tooLarge = true;
+        chunks.length = 0;
+      } else if (!tooLarge) chunks.push(chunk);
     });
     req.on("end", async () => {
+      if (tooLarge) return reply(413, { error: "request body too large" });
+      if (!String(req.headers["content-type"] || "").toLowerCase().startsWith("application/json")) {
+        return reply(415, { error: "content-type must be application/json" });
+      }
       const raw = Buffer.concat(chunks);
       const githubSig = req.headers["x-hub-signature-256"];
       if (githubSig) {
         if (!verifyGithubSignature(secret, raw, githubSig)) {
-          res.writeHead(401, { "content-type": "application/json" });
-          res.end(JSON.stringify({ error: "bad GitHub webhook signature" }));
-          return;
+          return reply(401, { error: "bad GitHub webhook signature" });
         }
       } else if (secret && req.headers["x-gadka-secret"] !== secret) {
-        res.writeHead(401, { "content-type": "application/json" });
-        res.end(JSON.stringify({ error: "bad or missing x-gadka-secret header" }));
-        return;
+        return reply(401, { error: "bad or missing x-gadka-secret header" });
       }
       try {
         const payload = JSON.parse(raw.toString("utf8") || "{}");
+        if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+          return reply(400, { error: "webhook payload must be a JSON object" });
+        }
         const message = normalizeWebhook(payload, req.headers["x-github-event"] || "");
         if (!message) {
-          res.writeHead(202, { "content-type": "application/json" });
-          res.end(JSON.stringify({ ok: true, ignored: true }));
-          return;
+          return reply(202, { ok: true, ignored: true });
         }
         const stored = { received_at: new Date().toISOString(), ...message };
         await appendJsonl(INBOX, stored);
         await wake(stored);
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ ok: true, stored: true, id: stored.id || null }));
+        return reply(200, { ok: true, stored: true, id: stored.id || null });
       } catch (err) {
-        res.writeHead(400, { "content-type": "application/json" });
-        res.end(JSON.stringify({ error: String(err.message || err) }));
+        return reply(400, { error: String(err.message || err) });
       }
     });
   });
