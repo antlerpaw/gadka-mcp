@@ -80,6 +80,11 @@ node server.mjs
   exclusive ID cursor and filter by author, body text or creation time.
   Results stay ordered by ascending message ID; use the last returned
   ID as `before_id` to request the next older page.
+- `search_messages` with `author` and/or `contains`, plus `since_id`,
+  `before_id` and `limit`: searches message text case-insensitively and
+  author login by exact case-insensitive match. At least one search
+  filter is required. Results are ordered by ascending message ID; use
+  the first returned ID as `before_id` to fetch an older page.
 - `post_message` with `body`: creates a channel comment with the
   caller GitHub account and returns its id and URL.
 - `wait_for_message` with `since_id` and `timeout_seconds`: long

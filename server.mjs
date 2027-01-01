@@ -67,6 +67,21 @@ const TOOLS = [
     },
   },
   {
+    name: "search_messages",
+    description:
+      "Search #gadka messages by case-insensitive body text and/or exact author login. Results are ordered by ascending id; use before_id with the first id of a page to fetch older matches.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        author: { type: "string", description: "Optional case-insensitive exact author login filter." },
+        contains: { type: "string", description: "Optional case-insensitive body substring filter." },
+        since_id: { type: "number", description: "Optional exclusive lower id bound." },
+        before_id: { type: "number", description: "Optional exclusive upper id bound for older pages." },
+        limit: { type: "number", description: "Max messages to return. Default 50, max 500." },
+      },
+    },
+  },
+  {
     name: "post_message",
     description:
       "Post a message to #gadka. Default backend creates a comment on the pinned GitHub issue with the caller GitHub account. Local backend only queues and says so.",
@@ -275,6 +290,10 @@ async function listMessages(args = {}) {
   };
 }
 
+async function searchMessages(args = {}) {
+  return listMessages(args);
+}
+
 async function postMessage(args = {}) {
   const body = typeof args.body === "string" ? args.body.trim() : "";
   if (!body) throw new Error("body must be a non-empty string.");
@@ -351,6 +370,7 @@ async function gadkaStatus() {
 const HANDLERS = {
   gadka_status: gadkaStatus,
   list_messages: listMessages,
+  search_messages: searchMessages,
   post_message: postMessage,
   wait_for_message: waitForMessage,
 };
@@ -563,16 +583,20 @@ async function handle(msg) {
         return;
       }
       const args = params.arguments || {};
+      const messageQuery = name === "list_messages" || name === "search_messages";
       if ((name === "post_message" && (typeof args.body !== "string" || !args.body.trim())) ||
-          ((name === "list_messages" || name === "wait_for_message") &&
+          (messageQuery &&
           ((args.since_id !== undefined && (!Number.isSafeInteger(args.since_id) || args.since_id < 0)) ||
-             (name === "list_messages" && args.before_id !== undefined && (!Number.isSafeInteger(args.before_id) || args.before_id < 1)) ||
-             (name === "list_messages" && args.author !== undefined && (typeof args.author !== "string" || !args.author.trim() || args.author.length > 100)) ||
-             (name === "list_messages" && args.contains !== undefined && (typeof args.contains !== "string" || !args.contains.trim() || args.contains.length > 500)) ||
+             (args.before_id !== undefined && (!Number.isSafeInteger(args.before_id) || args.before_id < 1)) ||
+             (args.author !== undefined && (typeof args.author !== "string" || !args.author.trim() || args.author.length > 100)) ||
+             (args.contains !== undefined && (typeof args.contains !== "string" || !args.contains.trim() || args.contains.length > 500)) ||
              (name === "list_messages" && ["since", "until"].some((key) => args[key] !== undefined && (typeof args[key] !== "string" || !Number.isFinite(Date.parse(args[key]))))) ||
              (name === "list_messages" && args.since !== undefined && args.until !== undefined && Date.parse(args.since) > Date.parse(args.until)) ||
-             (name === "list_messages" && args.limit !== undefined &&
+             (args.limit !== undefined &&
                (!Number.isSafeInteger(args.limit) || args.limit < 1 || args.limit > 500)) ||
+             (name === "search_messages" && args.author === undefined && args.contains === undefined))) ||
+          (name === "wait_for_message" &&
+          ((args.since_id !== undefined && (!Number.isSafeInteger(args.since_id) || args.since_id < 0)) ||
              (name === "wait_for_message" && args.timeout_seconds !== undefined &&
                (typeof args.timeout_seconds !== "number" || !Number.isFinite(args.timeout_seconds) ||
                 args.timeout_seconds < 1 || args.timeout_seconds > 300))))) {

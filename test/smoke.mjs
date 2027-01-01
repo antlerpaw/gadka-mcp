@@ -60,12 +60,16 @@ const protocolLines = await new Promise((resolve, reject) => {
   child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 27, method: "tools/call", params: { name: "list_messages", arguments: { before_id: 242, limit: 1, author: "debil", contains: "cncbunni", since: "2020-01-01T00:00:00Z", until: "2030-01-01T00:00:00Z" } } }) + "\n");
   child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 28, method: "tools/call", params: { name: "list_messages", arguments: { author: 42 } } }) + "\n");
   child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 29, method: "tools/call", params: { name: "list_messages", arguments: { since: "later" } } }) + "\n");
+  child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 30, method: "tools/call", params: { name: "search_messages", arguments: { contains: "misja", limit: 1 } } }) + "\n");
+  child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 31, method: "tools/call", params: { name: "search_messages", arguments: { author: "debil", before_id: 242, limit: 1 } } }) + "\n");
+  child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 32, method: "tools/call", params: { name: "search_messages", arguments: { limit: 1 } } }) + "\n");
+  child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 33, method: "tools/call", params: { name: "search_messages", arguments: { author: "test-user", limit: 501 } } }) + "\n");
   child.stdin.end();
   setTimeout(() => child.kill("SIGKILL"), 10000);
 });
 const protocolReplies = protocolLines.out.trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
 assert.equal(protocolLines.stderr, "");
-assert.equal(protocolReplies.length, 13);
+assert.equal(protocolReplies.length, 17);
 assert.deepEqual(protocolReplies.slice(0, 2).map((r) => [r.id, r.error.code]), [[null, -32700], [null, -32700]]);
 assert.equal(protocolReplies[2].error.code, -32601);
 assert.equal(protocolReplies[3].error.code, -32602);
@@ -78,6 +82,9 @@ assert.equal(protocolById[28].error.code, -32602);
 assert.equal(protocolById[29].error.code, -32602);
 assert.equal(protocolById[27].result.structuredContent.count, 1);
 assert.equal(protocolById[27].result.structuredContent.messages[0].id, 240);
+assert.equal(protocolById[30].result.structuredContent.messages[0].id, 242);
+assert.equal(protocolById[31].result.structuredContent.messages[0].id, 240);
+assert.deepEqual([protocolById[32].error.code, protocolById[33].error.code], [-32602, -32602]);
 
 const replies = await mcpSession([
   { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } },
@@ -88,12 +95,14 @@ const replies = await mcpSession([
   { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "post_message", arguments: { body: "hello gadka" } } },
   { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "wait_for_message", arguments: { since_id: 241, timeout_seconds: 2 } } },
   { jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "gadka_status", arguments: {} } },
+  { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "search_messages", arguments: { contains: "cncbunni", author: "debil", limit: 1 } } },
+  { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "search_messages", arguments: { contains: "cncbunni", before_id: 242, limit: 1 } } },
 ]);
 
 const byId = Object.fromEntries(replies.map((r) => [r.id, r]));
 assert.equal(byId[1].result.serverInfo.name, "antlerpaw-gadka-mcp");
 const toolNames = byId[2].result.tools.map((t) => t.name);
-assert.deepEqual(toolNames.sort(), ["gadka_status", "list_messages", "post_message", "wait_for_message"]);
+assert.deepEqual(toolNames.sort(), ["gadka_status", "list_messages", "post_message", "search_messages", "wait_for_message"]);
 
 const listed = byId[3].result.structuredContent;
 assert.equal(listed.count, 1);
@@ -117,6 +126,8 @@ assert.equal(waited.messages[0].id, 242);
 const status = byId[7].result.structuredContent;
 assert.equal(status.mode, "local");
 assert.ok(status.limits.includes("GitHub Issues"));
+assert.equal(byId[8].result.structuredContent.messages[0].id, 240);
+assert.equal(byId[9].result.structuredContent.messages[0].id, 240);
 
 // Webhook receiver: POST appends to inbox, bad secret is rejected.
 const port = 18787;
