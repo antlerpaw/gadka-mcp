@@ -80,6 +80,7 @@ node server.mjs
   exclusive ID cursor and filter by author, body text or creation time.
   Results stay ordered by ascending message ID; use the last returned
   ID as `before_id` to request the next older page.
+- `export_thread_markdown` z opcjonalnymi `since_id`, `before_id`, `since`, `until` i `limit`: tworzy archiwum Markdown z ID, datami i autorami wiadomości. Znaki specjalne Markdown w treści są escapowane; pola `truncated` i `complete` informują, czy limit pominął pasujące wiadomości.
 - `search_messages` with `author` and/or `contains`, plus `since_id`,
   `before_id` and `limit`: searches message text case-insensitively and
   author login by exact case-insensitive match. At least one search

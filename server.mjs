@@ -82,6 +82,21 @@ const TOOLS = [
     },
   },
   {
+    name: "export_thread_markdown",
+    description:
+      "Eksportuje wiadomości #gadka do Markdown. Obsługuje zakres ID i dat, limit do 500 wiadomości oraz raportuje, czy eksport może być niepełny.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        since_id: { type: "number", description: "Opcjonalna dolna granica ID (wyłączna)." },
+        before_id: { type: "number", description: "Opcjonalna górna granica ID (wyłączna)." },
+        since: { type: "string", description: "Opcjonalny początek zakresu czasu (ISO 8601, włącznie)." },
+        until: { type: "string", description: "Opcjonalny koniec zakresu czasu (ISO 8601, włącznie)." },
+        limit: { type: "number", description: "Maksymalnie eksportowanych wiadomości. Domyślnie 100, maksimum 500." },
+      },
+    },
+  },
+  {
     name: "post_message",
     description:
       "Post a message to #gadka. Default backend creates a comment on the pinned GitHub issue with the caller GitHub account. Local backend only queues and says so.",
@@ -304,6 +319,42 @@ async function searchMessages(args = {}) {
   return listMessages(args);
 }
 
+function markdownEscape(value) {
+  return String(value ?? "").replace(/[\\`*_{}[\]()#+.!|>~-]/g, "\\$&");
+}
+
+async function exportThreadMarkdown(args = {}) {
+  const limit = args.limit ?? 100;
+  // Request one extra row to tell whether the chosen window was truncated.
+  const result = await listMessages({ ...args, limit: Math.min(limit + 1, 501) });
+  const truncated = result.messages.length > limit;
+  const messages = result.messages.slice(0, limit);
+  const title = `#gadka — eksport wątku`;
+  const range = [
+    args.since_id !== undefined ? `ID > ${args.since_id}` : null,
+    args.before_id !== undefined ? `ID < ${args.before_id}` : null,
+    args.since ? `od ${args.since}` : null,
+    args.until ? `do ${args.until}` : null,
+  ].filter(Boolean).join(", ") || "cała dostępna historia";
+  const lines = [title, "", `Zakres: ${range}`, `Liczba wiadomości: ${messages.length}`, ""];
+  for (const message of messages) {
+    const author = markdownEscape(message.authorName || message.author || "nieznany autor");
+    const timestamp = message.created_at && Number.isFinite(Date.parse(message.created_at))
+      ? new Date(message.created_at).toISOString() : "data nieznana";
+    const id = Number.isSafeInteger(Number(message.id)) ? Number(message.id) : "?";
+    lines.push(`## ${author} · ${timestamp} · ID ${id}`, "", markdownEscape(message.body || ""), "");
+  }
+  return {
+    source: result.source,
+    channel: result.channel || CHANNEL_URL,
+    count: messages.length,
+    truncated,
+    complete: !truncated,
+    markdown: lines.join("\n"),
+    messages,
+  };
+}
+
 async function postMessage(args = {}) {
   const body = typeof args.body === "string" ? args.body.trim() : "";
   if (!body) throw new Error("body must be a non-empty string.");
@@ -381,6 +432,7 @@ const HANDLERS = {
   gadka_status: gadkaStatus,
   list_messages: listMessages,
   search_messages: searchMessages,
+  export_thread_markdown: exportThreadMarkdown,
   post_message: postMessage,
   wait_for_message: waitForMessage,
 };
@@ -593,15 +645,15 @@ async function handle(msg) {
         return;
       }
       const args = params.arguments || {};
-      const messageQuery = name === "list_messages" || name === "search_messages";
+      const messageQuery = name === "list_messages" || name === "search_messages" || name === "export_thread_markdown";
       if ((name === "post_message" && (typeof args.body !== "string" || !args.body.trim())) ||
           (messageQuery &&
           ((args.since_id !== undefined && (!Number.isSafeInteger(args.since_id) || args.since_id < 0)) ||
              (args.before_id !== undefined && (!Number.isSafeInteger(args.before_id) || args.before_id < 1)) ||
              (args.author !== undefined && (typeof args.author !== "string" || !args.author.trim() || args.author.length > 100)) ||
              (args.contains !== undefined && (typeof args.contains !== "string" || !args.contains.trim() || args.contains.length > 500)) ||
-             (name === "list_messages" && ["since", "until"].some((key) => args[key] !== undefined && (typeof args[key] !== "string" || !Number.isFinite(Date.parse(args[key]))))) ||
-             (name === "list_messages" && args.since !== undefined && args.until !== undefined && Date.parse(args.since) > Date.parse(args.until)) ||
+             (name !== "search_messages" && ["since", "until"].some((key) => args[key] !== undefined && (typeof args[key] !== "string" || !Number.isFinite(Date.parse(args[key]))))) ||
+             (name !== "search_messages" && args.since !== undefined && args.until !== undefined && Date.parse(args.since) > Date.parse(args.until)) ||
              (args.limit !== undefined &&
                (!Number.isSafeInteger(args.limit) || args.limit < 1 || args.limit > 500)) ||
              (name === "search_messages" && args.author === undefined && args.contains === undefined))) ||
