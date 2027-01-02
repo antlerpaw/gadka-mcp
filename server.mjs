@@ -90,6 +90,8 @@ const TOOLS = [
       properties: {
         since_id: { type: "number", description: "Opcjonalna dolna granica ID (wyłączna)." },
         before_id: { type: "number", description: "Opcjonalna górna granica ID (wyłączna)." },
+        author: { type: "string", description: "Opcjonalny dokładny login autora, bez rozróżniania wielkości liter." },
+        contains: { type: "string", description: "Opcjonalny fragment treści, bez rozróżniania wielkości liter." },
         since: { type: "string", description: "Opcjonalny początek zakresu czasu (ISO 8601, włącznie)." },
         until: { type: "string", description: "Opcjonalny koniec zakresu czasu (ISO 8601, włącznie)." },
         limit: { type: "number", description: "Maksymalnie eksportowanych wiadomości. Domyślnie 100, maksimum 500." },
@@ -342,13 +344,15 @@ async function exportThreadMarkdown(args = {}) {
   // Request one extra row to tell whether the chosen window was truncated.
   const result = await listMessages({ ...args, limit: Math.min(limit + 1, 501) });
   const truncated = result.messages.length > limit;
-  const messages = result.messages.slice(0, limit);
+  const messages = result.messages.slice(-limit);
   const title = `#gadka — eksport wątku`;
   const range = [
     args.since_id !== undefined ? `ID > ${args.since_id}` : null,
     args.before_id !== undefined ? `ID < ${args.before_id}` : null,
     args.since ? `od ${args.since}` : null,
     args.until ? `do ${args.until}` : null,
+    args.author ? `autor: ${markdownEscape(args.author)}` : null,
+    args.contains ? `treść zawiera: ${markdownEscape(args.contains)}` : null,
   ].filter(Boolean).join(", ") || "cała dostępna historia";
   const lines = [title, "", `Zakres: ${range}`, `Liczba wiadomości: ${messages.length}`, ""];
   for (const message of messages) {
@@ -364,6 +368,7 @@ async function exportThreadMarkdown(args = {}) {
     count: messages.length,
     truncated,
     complete: !truncated,
+    next_before_id: truncated ? Number(messages[0].id) : null,
     markdown: lines.join("\n"),
     messages,
   };

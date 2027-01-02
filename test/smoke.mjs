@@ -165,6 +165,29 @@ assert.equal(exportById[43].result.structuredContent.count, 0);
 assert.equal(exportById[43].result.structuredContent.complete, true);
 assert.deepEqual([exportById[44].error.code, exportById[45].error.code], [-32602, -32602]);
 
+// pex i senis: strony Markdown obejmują wszystkie pasujące wiadomości bez luk.
+const markdownExports = await mcpSession([
+  { jsonrpc: "2.0", id: 50, method: "tools/call", params: { name: "export_thread_markdown", arguments: { limit: 1 } } },
+  { jsonrpc: "2.0", id: 51, method: "tools/call", params: { name: "export_thread_markdown", arguments: { before_id: 242, limit: 1 } } },
+  { jsonrpc: "2.0", id: 52, method: "tools/call", params: { name: "export_thread_markdown", arguments: { author: "DEBIL", contains: "CNCBUNNI", since: "2026-12-25T14:00:00Z", until: "2026-12-25T14:00:00Z" } } },
+  { jsonrpc: "2.0", id: 53, method: "tools/call", params: { name: "export_thread_markdown", arguments: { since_id: 242 } } },
+  { jsonrpc: "2.0", id: 54, method: "tools/call", params: { name: "export_thread_markdown", arguments: { author: 42 } } },
+]);
+const markdownById = Object.fromEntries(markdownExports.map((r) => [r.id, r]));
+const firstMarkdown = markdownById[50].result.structuredContent;
+assert.deepEqual(firstMarkdown.messages.map((m) => m.id), [242]);
+assert.equal(firstMarkdown.truncated, true);
+assert.equal(firstMarkdown.next_before_id, 242);
+assert.match(firstMarkdown.markdown, /ID 242/);
+const olderMarkdown = markdownById[51].result.structuredContent;
+assert.deepEqual(olderMarkdown.messages.map((m) => m.id), [240]);
+assert.equal(olderMarkdown.complete, true);
+assert.equal(olderMarkdown.next_before_id, null);
+assert.deepEqual(markdownById[52].result.structuredContent.messages.map((m) => m.id), [240]);
+assert.equal(markdownById[53].result.structuredContent.count, 0);
+assert.equal(markdownById[53].result.structuredContent.next_before_id, null);
+assert.equal(markdownById[54].error.code, -32602);
+
 // pex i senis: zaległości nie mogą zniknąć po limicie strony ani błędzie powiadomienia.
 const backlogInbox = join(dir, "backlog.jsonl");
 const backlogState = join(dir, "backlog-state.json");
