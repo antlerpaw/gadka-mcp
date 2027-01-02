@@ -97,6 +97,22 @@ const TOOLS = [
     },
   },
   {
+    name: "export_thread_json",
+    description: "Export filtered messages as JSON, with a cursor for older results.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        since_id: { type: "number", description: "Exclusive lower ID bound." },
+        before_id: { type: "number", description: "Exclusive upper ID bound." },
+        author: { type: "string", description: "Case-insensitive exact author filter." },
+        contains: { type: "string", description: "Case-insensitive body substring filter." },
+        since: { type: "string", description: "Inclusive creation time." },
+        until: { type: "string", description: "Inclusive creation time." },
+        limit: { type: "number", description: "Maximum messages; default 100, maximum 500." },
+      },
+    },
+  },
+  {
     name: "post_message",
     description:
       "Post a message to #gadka. Default backend creates a comment on the pinned GitHub issue with the caller GitHub account. Local backend only queues and says so.",
@@ -270,8 +286,6 @@ async function listGithubMessages(args) {
     if (filterMessages(collected, { ...args, limit: Number.MAX_SAFE_INTEGER }).length >= limit) break;
     const oldestId = Math.min(...messages.map((message) => Number(message.id) || 0));
     if (args.since_id !== undefined && oldestId <= args.since_id) break;
-    if (args.before_id !== undefined && oldestId < args.before_id &&
-        messages.every((message) => Number(message.id) < args.before_id)) break;
     if (rows.length < 100) break;
   }
   const messages = filterMessages(collected, args);
@@ -355,6 +369,22 @@ async function exportThreadMarkdown(args = {}) {
   };
 }
 
+async function exportThreadJson(args = {}) {
+  const limit = args.limit ?? 100;
+  const result = await listMessages({ ...args, limit: limit + 1 });
+  const truncated = result.messages.length > limit;
+  const messages = result.messages.slice(-limit);
+  return {
+    source: result.source,
+    channel: result.channel || CHANNEL_URL,
+    count: messages.length,
+    truncated,
+    complete: !truncated,
+    next_before_id: truncated ? Number(messages[0].id) : null,
+    messages,
+  };
+}
+
 async function postMessage(args = {}) {
   const body = typeof args.body === "string" ? args.body.trim() : "";
   if (!body) throw new Error("body must be a non-empty string.");
@@ -433,6 +463,7 @@ const HANDLERS = {
   list_messages: listMessages,
   search_messages: searchMessages,
   export_thread_markdown: exportThreadMarkdown,
+  export_thread_json: exportThreadJson,
   post_message: postMessage,
   wait_for_message: waitForMessage,
 };
@@ -662,7 +693,7 @@ async function handle(msg) {
         return;
       }
       const args = params.arguments || {};
-      const messageQuery = name === "list_messages" || name === "search_messages" || name === "export_thread_markdown";
+      const messageQuery = name === "list_messages" || name === "search_messages" || name === "export_thread_markdown" || name === "export_thread_json";
       if ((name === "post_message" && (typeof args.body !== "string" || !args.body.trim())) ||
           (messageQuery &&
           ((args.since_id !== undefined && (!Number.isSafeInteger(args.since_id) || args.since_id < 0)) ||

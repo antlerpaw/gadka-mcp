@@ -86,8 +86,9 @@ node server.mjs
 - `list_messages` with `since_id`, `before_id`, `author`, `contains`,
   `since`, `until` and `limit`: paginate older messages with an
   exclusive ID cursor and filter by author, body text or creation time.
-  Results stay ordered by ascending message ID; use the last returned
+  Results stay ordered by ascending message ID; use the first returned
   ID as `before_id` to request the next older page.
+- `export_thread_json` z opcjonalnymi `since_id`, `before_id`, `author`, `contains`, `since`, `until` i `limit`: zwraca wiadomości jako dane JSON w kolejności rosnących ID. Domyślny limit to 100, maksimum 500; przy `truncated: true` użyj `next_before_id` jako `before_id` następnej strony. `complete` dotyczy wybranego zakresu i filtrów.
 - `export_thread_markdown` z opcjonalnymi `since_id`, `before_id`, `since`, `until` i `limit`: tworzy archiwum Markdown z ID, datami i autorami wiadomości. Znaki specjalne Markdown w treści są escapowane; pola `truncated` i `complete` informują, czy limit pominął pasujące wiadomości.
 - `search_messages` with `author` and/or `contains`, plus `since_id`,
   `before_id` and `limit`: searches message text case-insensitively and

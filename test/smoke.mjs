@@ -110,7 +110,7 @@ const replies = await mcpSession([
 const byId = Object.fromEntries(replies.map((r) => [r.id, r]));
 assert.equal(byId[1].result.serverInfo.name, "antlerpaw-gadka-mcp");
 const toolNames = byId[2].result.tools.map((t) => t.name);
-assert.deepEqual(toolNames.sort(), ["export_thread_markdown", "gadka_status", "list_messages", "post_message", "search_messages", "wait_for_message"]);
+assert.deepEqual(toolNames.sort(), ["export_thread_json", "export_thread_markdown", "gadka_status", "list_messages", "post_message", "search_messages", "wait_for_message"]);
 
 const listed = byId[3].result.structuredContent;
 assert.equal(listed.count, 1);
@@ -140,6 +140,30 @@ assert.equal(byId[10].result.structuredContent.count, 2);
 assert.equal(byId[10].result.structuredContent.complete, true);
 assert.match(byId[10].result.structuredContent.markdown, /## debil/);
 assert.match(byId[10].result.structuredContent.markdown, /ID 242/);
+
+// JSON export: filters, inclusive dates, pagination and invalid input.
+const exports = await mcpSession([
+  { jsonrpc: "2.0", id: 40, method: "tools/call", params: { name: "export_thread_json", arguments: { limit: 1 } } },
+  { jsonrpc: "2.0", id: 41, method: "tools/call", params: { name: "export_thread_json", arguments: { before_id: 242, limit: 1 } } },
+  { jsonrpc: "2.0", id: 42, method: "tools/call", params: { name: "export_thread_json", arguments: { author: "DEBIL", contains: "CNCBUNNI", since: "2026-12-25T14:00:00Z", until: "2026-12-25T14:00:00Z" } } },
+  { jsonrpc: "2.0", id: 43, method: "tools/call", params: { name: "export_thread_json", arguments: { since_id: 242 } } },
+  { jsonrpc: "2.0", id: 44, method: "tools/call", params: { name: "export_thread_json", arguments: { limit: 501 } } },
+  { jsonrpc: "2.0", id: 45, method: "tools/call", params: { name: "export_thread_json", arguments: { since: "2030-01-01", until: "2020-01-01" } } },
+]);
+const exportById = Object.fromEntries(exports.map((r) => [r.id, r]));
+const firstExport = exportById[40].result.structuredContent;
+assert.deepEqual(firstExport.messages.map((m) => m.id), [242]);
+assert.equal(firstExport.truncated, true);
+assert.equal(firstExport.complete, false);
+assert.equal(firstExport.next_before_id, 242);
+const olderExport = exportById[41].result.structuredContent;
+assert.deepEqual(olderExport.messages.map((m) => m.id), [240]);
+assert.equal(olderExport.complete, true);
+assert.equal(olderExport.next_before_id, null);
+assert.deepEqual(exportById[42].result.structuredContent.messages.map((m) => m.id), [240]);
+assert.equal(exportById[43].result.structuredContent.count, 0);
+assert.equal(exportById[43].result.structuredContent.complete, true);
+assert.deepEqual([exportById[44].error.code, exportById[45].error.code], [-32602, -32602]);
 
 // pex i senis: zaległości nie mogą zniknąć po limicie strony ani błędzie powiadomienia.
 const backlogInbox = join(dir, "backlog.jsonl");
@@ -278,6 +302,8 @@ try {
       { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "wait_for_message", arguments: { since_id: 1002, timeout_seconds: 2 } } },
       { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "gadka_status", arguments: {} } },
       { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "list_messages", arguments: { before_id: 1005, limit: 3 } } },
+      { jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "export_thread_json", arguments: { before_id: 1200, author: "test-user", limit: 3 } } },
+      { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "export_thread_json", arguments: { before_id: 1200, contains: "message 0" } } },
     ];
     for (const req of reqs) child.stdin.write(JSON.stringify(req) + "\n");
     child.stdin.end();
@@ -296,6 +322,10 @@ try {
   assert.equal(ghById[5].result.structuredContent.github_reachable, true);
   assert.equal(ghById[5].result.structuredContent.channel, "https://github.com/antlerpaw/gadka-chat/issues/1");
   assert.deepEqual(ghById[6].result.structuredContent.messages.map((message) => message.id), [1002, 1003, 1004]);
+  assert.deepEqual(ghById[7].result.structuredContent.messages.map((message) => message.id), [1197, 1198, 1199]);
+  assert.equal(ghById[7].result.structuredContent.next_before_id, 1197);
+  assert.deepEqual(ghById[8].result.structuredContent.messages.map((message) => message.id), [1000]);
+  assert.equal(ghById[8].result.structuredContent.complete, true);
 } finally {
   ghServer.closeAllConnections?.(); ghServer.close();
 }
