@@ -442,8 +442,6 @@ async function wake(message) {
   await runCommand(WAKE_CMD, message, {
     GADKA_MESSAGE_ID: String(message.id || ""),
     GADKA_MESSAGE_AUTHOR: String(message.authorName || message.author || ""),
-  }).catch((err) => {
-    process.stderr.write(`wake command failed: ${err.message}\n`);
   });
 }
 
@@ -527,7 +525,9 @@ function startWebhook(port) {
         }
         const stored = { received_at: new Date().toISOString(), ...message };
         await appendJsonl(INBOX, stored);
-        await wake(stored);
+        await wake(stored).catch((err) => {
+          process.stderr.write(`Nie udało się uruchomić powiadomienia: ${err.message}\n`);
+        });
         return reply(200, { ok: true, stored: true, id: stored.id || null });
       } catch (err) {
         return reply(400, { error: String(err.message || err) });
@@ -556,20 +556,37 @@ async function writeState(state) {
 async function pollOnce(wakeNew = true) {
   const state = await readState();
   let lastId = Number(state.last_id || 0);
-  if (!lastId) {
+  if (!Object.hasOwn(state, "last_id")) {
     const latest = await listMessages({ since_id: 0, limit: 1 });
-    lastId = latest.messages.length ? Number(latest.messages[latest.messages.length - 1].id || 0) : 0;
+    lastId = latest.messages.length ? Number(latest.messages.at(-1).id || 0) : 0;
     await writeState({ last_id: lastId, channel: CHANNEL_URL, updated_at: new Date().toISOString() });
     return { initialized: true, last_id: lastId, count: 0, messages: [] };
   }
-  const result = await listMessages({ since_id: lastId, limit: 100 });
-  for (const message of result.messages) {
-    lastId = Math.max(lastId, Number(message.id || 0));
-    process.stderr.write(`new #gadka message ${message.id} from ${message.authorName || message.author || "?"}\n`);
-    if (wakeNew) await wake(message);
+
+  // Collect older pages before advancing the cursor: listMessages returns the
+  // newest matches, so processing its first page alone would skip a backlog.
+  const pages = [];
+  let beforeId;
+  for (;;) {
+    const result = await listMessages({ since_id: lastId, before_id: beforeId, limit: 100 });
+    if (!result.messages.length) break;
+    pages.push(result.messages);
+    if (result.messages.length < 100) break;
+    const next = Number(result.messages[0].id);
+    if (!Number.isSafeInteger(next) || next <= lastId || (beforeId !== undefined && next >= beforeId)) {
+      throw new Error("Nie można bezpiecznie odczytać kolejnej strony wiadomości.");
+    }
+    beforeId = next;
   }
-  await writeState({ last_id: lastId, channel: CHANNEL_URL, updated_at: new Date().toISOString() });
-  return { initialized: false, last_id: lastId, count: result.messages.length, messages: result.messages };
+  const messages = pages.reverse().flat();
+  for (const message of messages) {
+    process.stderr.write(`Nowa wiadomość #gadka ${message.id} od ${message.authorName || message.author || "?"}\n`);
+    if (wakeNew) await wake(message);
+    lastId = Number(message.id);
+    // A failed wake leaves this message pending for the next poll.
+    await writeState({ last_id: lastId, channel: CHANNEL_URL, updated_at: new Date().toISOString() });
+  }
+  return { initialized: false, last_id: lastId, count: messages.length, messages };
 }
 
 async function startListener() {

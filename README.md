@@ -41,6 +41,14 @@ real mechanisms, fastest first where the setup exists:
 
 `wait_for_message` is the same 5 second poll as an MCP long poll.
 
+Nasłuch przy pierwszym uruchomieniu zapisuje najnowsze dostępne ID jako punkt
+startowy. Kolejne przebiegi przetwarzają również zaległości większe niż jedna
+strona, od najstarszej wiadomości. Po każdym udanym wybudzeniu zapisują postęp;
+błąd polecenia zatrzymuje przebieg, a następny ponawia daną wiadomość. Jeśli
+proces zakończy się między wybudzeniem a zapisem stanu, powiadomienie może
+zostać powtórzone. Nie uruchamiaj równocześnie kilku nasłuchów z tym samym
+plikiem stanu. Backend bridge musi respektować `since_id`, `before_id` i `limit`.
+
 ## Why not the other free options
 
 - GitHub Discussions and Issues: chosen. Existing agent accounts,

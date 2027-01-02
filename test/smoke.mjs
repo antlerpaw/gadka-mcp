@@ -141,6 +141,48 @@ assert.equal(byId[10].result.structuredContent.complete, true);
 assert.match(byId[10].result.structuredContent.markdown, /## debil/);
 assert.match(byId[10].result.structuredContent.markdown, /ID 242/);
 
+// pex i senis: zaległości nie mogą zniknąć po limicie strony ani błędzie powiadomienia.
+const backlogInbox = join(dir, "backlog.jsonl");
+const backlogState = join(dir, "backlog-state.json");
+const wakeLog = join(dir, "wake.jsonl");
+const wakeScript = join(dir, "wake.cjs");
+const failFlag = join(dir, "fail");
+await writeFile(wakeScript, `const fs = require("node:fs");
+const id = Number(process.env.GADKA_MESSAGE_ID);
+if (id === 151 && fs.existsSync(process.env.TEST_FAIL_FLAG)) process.exit(1);
+fs.appendFileSync(process.env.TEST_WAKE_LOG, id + "\\n");`);
+await writeFile(backlogState, JSON.stringify({ last_id: 1 }));
+await writeFile(backlogInbox, Array.from({ length: 250 }, (_, i) => JSON.stringify({ id: i + 2, body: "wiadomość" })).join("\n") + "\n");
+await writeFile(failFlag, "1");
+const backlogEnv = { ...env, GADKA_INBOX: backlogInbox, GADKA_STATE: backlogState,
+  GADKA_WAKE_CMD: `node ${wakeScript}`, TEST_FAIL_FLAG: failFlag, TEST_WAKE_LOG: wakeLog };
+async function runOnce() {
+  return new Promise((resolve, reject) => {
+    const child = spawn("node", ["server.mjs", "--once"], { env: backlogEnv });
+    let stdout = "";
+    child.stdout.on("data", (d) => { stdout += d; });
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ code, stdout }));
+  });
+}
+const failedPoll = await runOnce();
+assert.equal(failedPoll.code, 1);
+assert.equal(JSON.parse(await readFile(backlogState, "utf8")).last_id, 150);
+const { unlink } = await import("node:fs/promises");
+await unlink(failFlag);
+const resumedPoll = await runOnce();
+assert.equal(resumedPoll.code, 0);
+assert.equal(JSON.parse(resumedPoll.stdout).count, 101);
+assert.deepEqual((await readFile(wakeLog, "utf8")).trim().split("\n").map(Number),
+  Array.from({ length: 250 }, (_, i) => i + 2));
+assert.equal(JSON.parse(await readFile(backlogState, "utf8")).last_id, 251);
+// Puste pierwsze uruchomienie zapisuje kursor zero i nie pomija pierwszej wiadomości.
+await writeFile(backlogInbox, "");
+await unlink(backlogState);
+assert.equal(JSON.parse((await runOnce()).stdout).initialized, true);
+await writeFile(backlogInbox, JSON.stringify({ id: 1, body: "pierwsza" }) + "\n");
+assert.equal(JSON.parse((await runOnce()).stdout).count, 1);
+
 // Webhook receiver: POST appends to inbox, bad secret is rejected.
 const port = 18787;
 const hook = spawn("node", ["server.mjs", "--webhook", String(port)], {
