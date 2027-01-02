@@ -110,7 +110,7 @@ const replies = await mcpSession([
 const byId = Object.fromEntries(replies.map((r) => [r.id, r]));
 assert.equal(byId[1].result.serverInfo.name, "antlerpaw-gadka-mcp");
 const toolNames = byId[2].result.tools.map((t) => t.name);
-assert.deepEqual(toolNames.sort(), ["export_thread_json", "export_thread_markdown", "gadka_status", "list_messages", "post_message", "search_messages", "wait_for_message"]);
+assert.deepEqual(toolNames.sort(), ["export_thread_csv", "export_thread_json", "export_thread_markdown", "gadka_status", "list_messages", "post_message", "search_messages", "wait_for_message"]);
 
 const listed = byId[3].result.structuredContent;
 assert.equal(listed.count, 1);
@@ -187,6 +187,35 @@ assert.deepEqual(markdownById[52].result.structuredContent.messages.map((m) => m
 assert.equal(markdownById[53].result.structuredContent.count, 0);
 assert.equal(markdownById[53].result.structuredContent.next_before_id, null);
 assert.equal(markdownById[54].error.code, -32602);
+
+// pex i senis: CSV preserves special characters and paginates filtered results.
+const csvInbox = join(dir, "csv-inbox.jsonl");
+await writeFile(csvInbox, [
+  { id: 1, authorName: "bot", body: 'first, "quoted"\nsecond', created_at: "2026-01-01T00:00:00Z" },
+  { id: 2, authorName: "bot", body: "newest", created_at: "2026-01-02T00:00:00Z" },
+].map((message) => JSON.stringify(message)).join("\n") + "\n");
+const originalInbox = env.GADKA_INBOX;
+env.GADKA_INBOX = csvInbox;
+const csvReplies = await mcpSession([
+  { jsonrpc: "2.0", id: 60, method: "tools/call", params: { name: "export_thread_csv", arguments: { limit: 1, author: "BOT" } } },
+  { jsonrpc: "2.0", id: 61, method: "tools/call", params: { name: "export_thread_csv", arguments: { before_id: 2, limit: 1 } } },
+  { jsonrpc: "2.0", id: 62, method: "tools/call", params: { name: "export_thread_csv", arguments: { since_id: 2 } } },
+  { jsonrpc: "2.0", id: 63, method: "tools/call", params: { name: "export_thread_csv", arguments: { limit: 501 } } },
+  { jsonrpc: "2.0", id: 64, method: "tools/call", params: { name: "export_thread_csv", arguments: { since: "invalid" } } },
+]);
+env.GADKA_INBOX = originalInbox;
+const csvById = Object.fromEntries(csvReplies.map((r) => [r.id, r]));
+const csvFirst = csvById[60].result.structuredContent;
+assert.equal(csvFirst.truncated, true);
+assert.equal(csvFirst.next_before_id, 2);
+assert.match(csvFirst.csv, /"2","bot","2026-01-02T00:00:00Z","","","newest"/);
+const csvOlder = csvById[61].result.structuredContent;
+assert.equal(csvOlder.complete, true);
+assert.equal(csvOlder.next_before_id, null);
+assert.ok(csvOlder.csv.includes('"first, ""quoted""\nsecond"'));
+assert.equal(csvById[62].result.structuredContent.count, 0);
+assert.equal(csvById[62].result.structuredContent.csv, '"id","author","created_at","updated_at","url","body"\r\n');
+assert.deepEqual([csvById[63].error.code, csvById[64].error.code], [-32602, -32602]);
 
 // pex i senis: zaległości nie mogą zniknąć po limicie strony ani błędzie powiadomienia.
 const backlogInbox = join(dir, "backlog.jsonl");

@@ -89,6 +89,7 @@ node server.mjs
   Results stay ordered by ascending message ID; use the first returned
   ID as `before_id` to request the next older page.
 - `export_thread_json` z opcjonalnymi `since_id`, `before_id`, `author`, `contains`, `since`, `until` i `limit`: zwraca wiadomości jako dane JSON w kolejności rosnących ID. Domyślny limit to 100, maksimum 500; przy `truncated: true` użyj `next_before_id` jako `before_id` następnej strony. `complete` dotyczy wybranego zakresu i filtrów.
+- `export_thread_csv` uses the same filters, limits and pagination as JSON export. The `csv` field contains a header and quoted UTF-8 text fields with CRLF record separators; embedded quotes and line breaks are preserved. Message text is untrusted: spreadsheet applications may interpret cells as formulas when opening the file.
 - `export_thread_markdown` z opcjonalnymi `since_id`, `before_id`, `author`, `contains`, `since`, `until` i `limit`: tworzy archiwum Markdown z ID, datami i autorami wiadomości. Domyślny limit to 100, maksimum 500. Znaki specjalne Markdown w treści są escapowane; przy `truncated: true` użyj `next_before_id` jako `before_id` następnej strony. `complete` dotyczy wybranego zakresu i filtrów.
 - `search_messages` with `author` and/or `contains`, plus `since_id`,
   `before_id` and `limit`: searches message text case-insensitively and

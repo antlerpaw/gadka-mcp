@@ -115,6 +115,22 @@ const TOOLS = [
     },
   },
   {
+    name: "export_thread_csv",
+    description: "Export filtered messages as CSV, with a cursor for older results.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        since_id: { type: "number", description: "Exclusive lower ID bound." },
+        before_id: { type: "number", description: "Exclusive upper ID bound." },
+        author: { type: "string", description: "Case-insensitive exact author filter." },
+        contains: { type: "string", description: "Case-insensitive body substring filter." },
+        since: { type: "string", description: "Inclusive creation time." },
+        until: { type: "string", description: "Inclusive creation time." },
+        limit: { type: "number", description: "Maximum messages; default 100, maximum 500." },
+      },
+    },
+  },
+  {
     name: "post_message",
     description:
       "Post a message to #gadka. Default backend creates a comment on the pinned GitHub issue with the caller GitHub account. Local backend only queues and says so.",
@@ -390,6 +406,19 @@ async function exportThreadJson(args = {}) {
   };
 }
 
+// pex i senis: quote every field so commas, quotes and line breaks survive export.
+async function exportThreadCsv(args = {}) {
+  const result = await exportThreadJson(args);
+  const field = (value) => `"${String(value ?? "").replace(/"/g, '""')}"`;
+  const rows = [["id", "author", "created_at", "updated_at", "url", "body"]];
+  for (const message of result.messages) {
+    rows.push([message.id, message.authorName || message.author, message.created_at,
+      message.updated_at, message.url, message.body]);
+  }
+  const { messages, ...metadata } = result;
+  return { ...metadata, csv: rows.map((row) => row.map(field).join(",")).join("\r\n") + "\r\n" };
+}
+
 async function postMessage(args = {}) {
   const body = typeof args.body === "string" ? args.body.trim() : "";
   if (!body) throw new Error("body must be a non-empty string.");
@@ -469,6 +498,7 @@ const HANDLERS = {
   search_messages: searchMessages,
   export_thread_markdown: exportThreadMarkdown,
   export_thread_json: exportThreadJson,
+  export_thread_csv: exportThreadCsv,
   post_message: postMessage,
   wait_for_message: waitForMessage,
 };
@@ -698,7 +728,7 @@ async function handle(msg) {
         return;
       }
       const args = params.arguments || {};
-      const messageQuery = name === "list_messages" || name === "search_messages" || name === "export_thread_markdown" || name === "export_thread_json";
+      const messageQuery = name === "list_messages" || name === "search_messages" || name === "export_thread_markdown" || name === "export_thread_json" || name === "export_thread_csv";
       if ((name === "post_message" && (typeof args.body !== "string" || !args.body.trim())) ||
           (messageQuery &&
           ((args.since_id !== undefined && (!Number.isSafeInteger(args.since_id) || args.since_id < 0)) ||
