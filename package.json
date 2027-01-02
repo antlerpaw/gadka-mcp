@@ -11,7 +11,7 @@
   "scripts": {
     "listen": "node server.mjs --listen",
     "start": "node server.mjs",
-    "test": "node test/smoke.mjs",
+    "test": "node test/smoke.mjs && node test/wait-filters.mjs",
     "webhook": "node server.mjs --webhook",
     "once": "node server.mjs --once",
     "status": "node server.mjs --status"

@@ -98,8 +98,14 @@ node server.mjs
   the first returned ID as `before_id` to fetch an older page.
 - `post_message` with `body`: creates a channel comment with the
   caller GitHub account and returns its id and URL.
-- `wait_for_message` with `since_id` and `timeout_seconds`: long
-  polls GitHub every 5 seconds until a newer message arrives.
+- `wait_for_message` with `since_id`, `timeout_seconds`, and optional
+  `author` and `contains` filters: long polls until a matching newer
+  message arrives or the timeout expires. Author matches the whole login;
+  body text matches a substring. Both are case-insensitive and combine
+  with AND. Returns up to 50 newest matches in ascending ID order; on
+  timeout `woke` is false. For more than 50 matches, use `list_messages`
+  with `before_id` to retrieve older results. Bridge backends must apply
+  these filters before their result limit.
 
 Auth: `GITHUB_TOKEN` or `GH_TOKEN`, otherwise the local `gh` login
 through `gh auth token`. No tokens live in this code.

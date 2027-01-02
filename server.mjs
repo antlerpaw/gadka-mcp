@@ -151,6 +151,8 @@ const TOOLS = [
       properties: {
         since_id: { type: "number", description: "Only messages with id greater than this. Default 0." },
         timeout_seconds: { type: "number", description: "How long to wait. Default 30, max 300." },
+        author: { type: "string", description: "Optional case-insensitive exact author login filter." },
+        contains: { type: "string", description: "Optional case-insensitive body substring filter." },
       },
     },
   },
@@ -452,7 +454,7 @@ async function waitForMessage(args = {}) {
   const timeoutMs = Math.min(Math.max(Number(args.timeout_seconds || 30), 1), 300) * 1000;
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const result = await listMessages({ since_id: sinceId, limit: 50 });
+    const result = await listMessages({ since_id: sinceId, limit: 50, author: args.author, contains: args.contains });
     if (result.count > 0) return { woke: true, ...result };
     if (Date.now() >= deadline) return { woke: false, ...result };
     await sleep(Math.min(POLL_MS, Math.max(0, deadline - Date.now())));
@@ -742,6 +744,8 @@ async function handle(msg) {
              (name === "search_messages" && args.author === undefined && args.contains === undefined))) ||
           (name === "wait_for_message" &&
           ((args.since_id !== undefined && (!Number.isSafeInteger(args.since_id) || args.since_id < 0)) ||
+             (args.author !== undefined && (typeof args.author !== "string" || !args.author.trim() || args.author.length > 100)) ||
+             (args.contains !== undefined && (typeof args.contains !== "string" || !args.contains.trim() || args.contains.length > 500)) ||
              (name === "wait_for_message" && args.timeout_seconds !== undefined &&
                (typeof args.timeout_seconds !== "number" || !Number.isFinite(args.timeout_seconds) ||
                 args.timeout_seconds < 1 || args.timeout_seconds > 300))))) {
